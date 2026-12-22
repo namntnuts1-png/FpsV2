@@ -1,4 +1,4 @@
--- InfoHUD 1.3.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.3.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ô xanh khi LV >= 2800 và 6/6 READY xanh. —/6 là chưa đọc đủ bảng.
 -- SHOW_ACCOUNT = false để ẩn tên. SHOW_STATS = false để ẩn cấp và tiền.
 -- Mặc định đọc LocalPlayer.Data hoặc leaderstats. "--" là chưa có dữ liệu.
@@ -281,8 +281,8 @@ if SHOW_ACCOUNT or SHOW_STATS then
     if SHOW_STATS then
         box(panel,.507,.15,.0025,.70,rgb(49,68,91))
         levelLine = field("Level",SHOW_ACCOUNT and .533 or .036,.035,.30,.49,rgb(108,210,255))
-        valueLine = field("Stats",.036,.526,.46,.435,rgb(255,208,104))
-        fragLine = field("Fragments",.533,.526,.30,.435,rgb(199,174,255))
+        valueLine = field("Stats",.036,.526,.46,.435,rgb(92,255,94))
+        fragLine = field("Fragments",.533,.526,.30,.435,rgb(174,92,255))
         readyLine = field("Progress",.843,.115,.142,.77,rgb(226,234,249))
         readyLine.TextXAlignment = Enum.TextXAlignment.Center
         readyLine.BackgroundTransparency = 0
@@ -433,7 +433,7 @@ end
 local function updateStats()
     local level = SHOW_STATS and stat("Level") or "--"
     if nameLine then
-        local text = "@" .. LocalPlayer.Name
+        local text = "Name: " .. LocalPlayer.Name
 
         if alive then write(nameLine,text) end
     end
