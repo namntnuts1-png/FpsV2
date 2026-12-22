@@ -1,5 +1,5 @@
--- InfoHUD 1.2.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
--- Ô xanh khi LV >= 2800 và 6/6 READY xanh. ?/6 là chưa đọc đủ bảng.
+-- InfoHUD 1.3.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Ô xanh khi LV >= 2800 và 6/6 READY xanh. —/6 là chưa đọc đủ bảng.
 -- SHOW_ACCOUNT = false để ẩn tên. SHOW_STATS = false để ẩn cấp và tiền.
 -- Mặc định đọc LocalPlayer.Data hoặc leaderstats. "--" là chưa có dữ liệu.
 -- Có thể đặt _G.CONFIG.READ_STAT = function(player,key) ... return number end
@@ -199,10 +199,10 @@ local function makeLabel(y, size, x)
 end
 
 local MAX_PLAYERS  = Players.MaxPlayers > 0 and Players.MaxPlayers or 12
-local PING_GAP     = 18
+local PING_GAP     = 14
 local fpsLabel     = SHOW_FPS     and makeLabel(14, 44) or nil
-local pingLabel    = SHOW_PING    and makeLabel(24, 34) or nil
-local playersLabel = SHOW_PLAYERS and makeLabel(66, 34) or nil
+local pingLabel    = SHOW_PING    and makeLabel(24, 29) or nil
+local playersLabel = SHOW_PLAYERS and makeLabel(66, 29) or nil
 
 local function repositionPing()
     if not (pingLabel and fpsLabel) then return end
@@ -229,38 +229,73 @@ if SHOW_PLAYERS then
 end
 
 
--- Giữ trống phần giữa cho 6 ô ACCOUNT PROGRESS. Không dùng TextScaled.
+-- Thanh dưới chia cột. Các dòng vẫn nằm ngoài vùng ACCOUNT PROGRESS.
 local TextService = game:GetService("TextService")
-local function strip(name, x, width, y, height)
-    local label = Instance.new("TextLabel")
-    label.Name = name
-    label.BackgroundColor3 = Color3.fromRGB(7, 12, 20)
-    label.BackgroundTransparency = 0
-    label.Position = UDim2.new(x, 0, y, 0)
-    label.Size = UDim2.new(width, 0, height, 0)
-    label.Font = Enum.Font.GothamBold
-    label.TextColor3 = Color3.new(1,1,1)
-    label.TextScaled = false
-    label.TextWrapped = false
-    label.TextSize = 26
-    label.Text = ""
-    label.Active = false
-    label.ZIndex = 1000
-    label.Parent = gui
-    return label
+local rgb = Color3.fromRGB
+local function round(node, amount)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(amount,0)
+    corner.Parent = node
 end
-local nameLine = SHOW_ACCOUNT and strip("Account", 0, SHOW_STATS and 0.81 or 1,
-    SHOW_STATS and 0.865 or 0.9, SHOW_STATS and 0.072 or 0.10)
-local valueLine = SHOW_STATS and strip("Stats",0,SHOW_ACCOUNT and 1 or 0.81,0.937,0.063)
-local readyLine = SHOW_STATS and strip("Progress",0.81,0.19,
-    SHOW_ACCOUNT and 0.865 or 0.937, SHOW_ACCOUNT and 0.072 or 0.063)
+local function box(parent,x,y,w,h,color)
+    local f = Instance.new("Frame")
+    f.Position = UDim2.new(x,0,y,0)
+    f.Size = UDim2.new(w,0,h,0)
+    f.BackgroundColor3 = color
+    f.BorderSizePixel = 0
+    f.Active = false
+    f.ZIndex = 1000
+    f.Parent = parent
+    return f
+end
+local nameLine,levelLine,valueLine,fragLine,readyLine,rail
+if SHOW_ACCOUNT or SHOW_STATS then
+    local panel = box(gui,.009,.867,.982,.128,rgb(11,19,34))
+    panel.Name = "InfoDock"
+    panel.BackgroundTransparency = .045
+    round(panel,.18)
+    rail = box(panel,.012,.17,.006,.66,rgb(83,199,255))
+    round(rail,.5)
+    local function field(name,x,y,w,h,color)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.BackgroundTransparency = 1
+        label.BorderSizePixel = 0
+        label.Position = UDim2.new(x,0,y,0)
+        label.Size = UDim2.new(w,0,h,0)
+        label.Font = Enum.Font.GothamBold
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextColor3 = color
+        label.TextScaled = false
+        label.TextWrapped = false
+        label.TextSize = 22
+        label.Text = ""
+        label.Active = false
+        label.ZIndex = 1001
+        label.Parent = panel
+        return label
+    end
+    if SHOW_ACCOUNT then
+        nameLine = field("Account",.036,SHOW_STATS and .025 or .24,SHOW_STATS and .46 or .93,.51,rgb(241,248,255))
+    end
+    if SHOW_STATS then
+        box(panel,.507,.15,.0025,.70,rgb(49,68,91))
+        levelLine = field("Level",SHOW_ACCOUNT and .533 or .036,.035,.30,.49,rgb(108,210,255))
+        valueLine = field("Stats",.036,.526,.46,.435,rgb(255,208,104))
+        fragLine = field("Fragments",.533,.526,.30,.435,rgb(199,174,255))
+        readyLine = field("Progress",.843,.115,.142,.77,rgb(226,234,249))
+        readyLine.TextXAlignment = Enum.TextXAlignment.Center
+        readyLine.BackgroundTransparency = 0
+        round(readyLine,.24)
+    end
+end
 local dimensions = {}
 local function write(label, text)
     local size = label.AbsoluteSize
     if not size or size.X < 1 or size.Y < 1 then label.Text = text return end
     if label.Text == text and dimensions[label] == size then return end
     dimensions[label] = size
-    local px = math.max(1,math.floor(size.Y * 0.93))
+    local px = math.max(1,math.floor(size.Y * (label==readyLine and .67 or .91)))
     local width = math.max(1,size.X-6)
     local measured, bounds = pcall(function()
         return TextService:GetTextSize(text,px,label.Font,Vector2.new(10000,1000))
@@ -303,7 +338,7 @@ local function locate(header)
         for _, node in ipairs(root:GetDescendants()) do
             if isLabel(node) then
                 local id = itemId(clean(node))
-                if id and visible(node) then
+                if id and visible(node) and (not header.AbsolutePosition or node.AbsolutePosition.Y >= header.AbsolutePosition.Y) and not clean(node):find("^SWORD") and not clean(node):find("^GUN") then
                     if items[id] then duplicate=true end
                     items[id]=node
                     count=count+1
@@ -315,21 +350,36 @@ local function locate(header)
         root=root.Parent
     end
 end
-local function findProgress()
-    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-    local roots = {gui.Parent}
-    if playerGui and playerGui~=gui.Parent then roots[#roots+1]=playerGui end
-    for _, parent in ipairs(roots) do
-        for _, screen in ipairs(parent:GetChildren()) do
-            if screen~=gui and screen:IsA("ScreenGui") and screen.Enabled then
-                for _, node in ipairs(screen:GetDescendants()) do
-                    if isLabel(node) and clean(node)=="ACCOUNTPROGRESS" and visible(node) then
-                        local group=locate(node)
-                        if group then return group end
-                    end
-                end
-            end
+local function inspectScreen(screen)
+    if screen==gui or not screen:IsA("ScreenGui") or not screen.Enabled then return end
+    for _, node in ipairs(screen:GetDescendants()) do
+        if isLabel(node) and clean(node)=="ACCOUNTPROGRESS" and visible(node) then
+            local candidate=locate(node)
+            if candidate then return candidate end
         end
+    end
+end
+local function findProgress()
+    local roots = {gui.Parent}
+    local seen = {}
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if playerGui then roots[#roots+1]=playerGui end
+    local okCore,core = pcall(function() return game:GetService("CoreGui") end)
+    if okCore and core then roots[#roots+1]=core end
+    local function search(parent,depth)
+        if seen[parent] then return end
+        seen[parent]=true
+        for _,child in ipairs(parent:GetChildren()) do
+            local okChild,result=pcall(function()
+                if child:IsA("Folder") and depth<2 then return search(child,depth+1) end
+                return inspectScreen(child)
+            end)
+            if okChild and result then return result end
+        end
+    end
+    for _,parent in ipairs(roots) do
+        local success,found=pcall(search,parent,0)
+        if success and found then return found end
     end
 end
 local function green(node,root)
@@ -384,21 +434,26 @@ local function updateStats()
     local level = SHOW_STATS and stat("Level") or "--"
     if nameLine then
         local text = "@" .. LocalPlayer.Name
-        if SHOW_STATS then text = text .. "  LV " .. level end
+
         if alive then write(nameLine,text) end
     end
     if valueLine then
-        local text = (not nameLine and "LV " .. level .. "  " or "")
-            .. "BELI " .. stat("Beli") .. "  F " .. stat("Fragments")
+        local beli, frag = stat("Beli"), stat("Fragments")
         if not alive then return end
-        write(valueLine,text)
+        write(levelLine,"LV " .. level)
+        write(valueLine,"BELI  " .. beli)
+        write(fragLine,"F  " .. frag)
         local success, count = pcall(progressCount)
         if not success then group=nil count=nil end
         local lv = tonumber(level)
         local qualified = count==6 and lv and lv>=2800
-        readyLine.BackgroundColor3 = qualified and Color3.fromRGB(6,112,62)
-            or (count and lv) and Color3.fromRGB(133,69,8) or Color3.fromRGB(58,66,82)
-        write(readyLine, (count and tostring(count) or "?") .. "/6")
+        local accent = qualified and rgb(93,248,183)
+            or (count and lv) and rgb(255,202,112) or rgb(177,197,225)
+        rail.BackgroundColor3 = accent
+        readyLine.TextColor3 = accent
+        readyLine.BackgroundColor3 = qualified and rgb(9,71,59)
+            or (count and lv) and rgb(75,48,23) or rgb(34,49,72)
+        write(readyLine, count and (count .. "/6") or "—/6")
         session.eligible = qualified == true
         session.progress = count
     end
