@@ -1,4 +1,5 @@
--- InfoHUD 1.1.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.2.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Ô xanh khi LV >= 2800 và 6/6 READY xanh. ?/6 là chưa đọc đủ bảng.
 -- SHOW_ACCOUNT = false để ẩn tên. SHOW_STATS = false để ẩn cấp và tiền.
 -- Mặc định đọc LocalPlayer.Data hoặc leaderstats. "--" là chưa có dữ liệu.
 -- Có thể đặt _G.CONFIG.READ_STAT = function(player,key) ... return number end
@@ -19,7 +20,8 @@ local SHOW_FPS     = cfg("SHOW_FPS",     true)
 local SHOW_PLAYERS = cfg("SHOW_PLAYERS", true)
 local SHOW_PING    = cfg("SHOW_PING",    true)
 local FIX_LAG      = cfg("FIX_LAG",      true)
-local FPS_LIMIT    = cfg("FPS_LIMIT",    15)
+-- Chốt riêng từng lần nạp. Đổi cấu hình rồi chạy lại HUD nếu muốn đổi mức.
+local FPS_LIMIT = tonumber(cfg("FPS_LIMIT", 15)) or 0
 local DISABLE_3D   = cfg("DISABLE_3D",   false)
 
 repeat task.wait(1) until game:IsLoaded()
@@ -87,14 +89,22 @@ if DISABLE_3D or (previous and previous.disabled3D) then
     local applied = pcall(function() RunService:Set3dRenderingEnabled(not DISABLE_3D) end)
     session.disabled3D = applied and DISABLE_3D
 end
-local cap = setfpscap or set_fps_cap
-local lastLimit
-local function applyLimit()
-    if type(cap) ~= "function" then return end
-    local n = tonumber(cfg("FPS_LIMIT", FPS_LIMIT))
-    if n and n > 0 and n ~= lastLimit and pcall(cap, n) then lastLimit = n end
+-- Cấu hình không đổi nhưng game có thể đặt lại giới hạn khi chuyển cảnh.
+-- Kiểm tra FPS kể cả khi tắt nhãn, không tạo thêm vòng lặp nền.
+local nextCap, highSamples, capProblem = 0, 0, false
+local function applyLimit(force)
+    local now = os.clock()
+    if not alive or FPS_LIMIT <= 0 or (not force and now < nextCap) then return end
+    nextCap = now + 5
+    local cap = type(setfpscap) == "function" and setfpscap or set_fps_cap
+    if type(cap) ~= "function" then
+        capProblem = true
+        return
+    end
+    local success, result = pcall(cap, FPS_LIMIT)
+    capProblem = not success or result == false
 end
-applyLimit()
+applyLimit(true)
 
 if FIX_LAG then
     pcall(function()
@@ -219,26 +229,139 @@ if SHOW_PLAYERS then
 end
 
 
--- Hai dòng riêng, chữ trắng trên nền tối, số nguyên không rút gọn.
-local function strip(name, y, height)
+-- Giữ trống phần giữa cho 6 ô ACCOUNT PROGRESS. Không dùng TextScaled.
+local TextService = game:GetService("TextService")
+local function strip(name, x, width, y, height)
     local label = Instance.new("TextLabel")
     label.Name = name
     label.BackgroundColor3 = Color3.fromRGB(7, 12, 20)
     label.BackgroundTransparency = 0
-    label.Position = UDim2.new(0.01, 0, y, 0)
-    label.Size = UDim2.new(0.98, 0, height, 0)
-    label.Font = Enum.Font.RobotoMono
-    label.TextColor3 = Color3.new(1, 1, 1)
-    label.TextScaled = true
+    label.Position = UDim2.new(x, 0, y, 0)
+    label.Size = UDim2.new(width, 0, height, 0)
+    label.Font = Enum.Font.GothamBold
+    label.TextColor3 = Color3.new(1,1,1)
+    label.TextScaled = false
     label.TextWrapped = false
+    label.TextSize = 26
     label.Text = ""
     label.Active = false
     label.ZIndex = 1000
     label.Parent = gui
     return label
 end
-local nameLine = SHOW_ACCOUNT and strip("Account", SHOW_STATS and 0.82 or 0.91, 0.09)
-local valueLine = SHOW_STATS and strip("Stats", 0.91, 0.085)
+local nameLine = SHOW_ACCOUNT and strip("Account", 0, SHOW_STATS and 0.81 or 1,
+    SHOW_STATS and 0.865 or 0.9, SHOW_STATS and 0.072 or 0.10)
+local valueLine = SHOW_STATS and strip("Stats",0,SHOW_ACCOUNT and 1 or 0.81,0.937,0.063)
+local readyLine = SHOW_STATS and strip("Progress",0.81,0.19,
+    SHOW_ACCOUNT and 0.865 or 0.937, SHOW_ACCOUNT and 0.072 or 0.063)
+local dimensions = {}
+local function write(label, text)
+    local size = label.AbsoluteSize
+    if not size or size.X < 1 or size.Y < 1 then label.Text = text return end
+    if label.Text == text and dimensions[label] == size then return end
+    dimensions[label] = size
+    local px = math.max(1,math.floor(size.Y * 0.93))
+    local width = math.max(1,size.X-6)
+    local measured, bounds = pcall(function()
+        return TextService:GetTextSize(text,px,label.Font,Vector2.new(10000,1000))
+    end)
+    local span = measured and bounds.X or (#text * px * 0.69)
+    if span > width then px = math.max(1,math.floor(px * width / span)) end
+    label.TextSize = px
+    label.Text = text
+end
+
+-- Chỉ đọc nhãn hiển thị của cùng một bảng. Không đếm 6 vùng xanh tùy ý.
+local targets = {"GODHUMAN","CURSEDDUALKATANA","VALKYRIEHELM",
+                 "SKULLGUITAR","MIRRORFRACTAL","PULLLEVER"}
+local function clean(node)
+    return (node.ContentText or node.Text or ""):upper():gsub("[^A-Z0-9]", "")
+end
+local function isLabel(node)
+    return node:IsA("TextLabel") or node:IsA("TextButton")
+end
+local function visible(node)
+    if not node.Parent then return false end
+    local current = node
+    while current do
+        if current:IsA("ScreenGui") then return current.Enabled and current.Parent ~= nil end
+        if current:IsA("GuiObject") and not current.Visible then return false end
+        current = current.Parent
+    end
+    return false
+end
+local function itemId(s)
+    for i, target in ipairs(targets) do
+        if s:sub(-#target) == target then return i end
+    end
+end
+local function locate(header)
+    local root = header.Parent
+    for _=1,5 do
+        if not root then break end
+        local items, count, duplicate = {},0,false
+        for _, node in ipairs(root:GetDescendants()) do
+            if isLabel(node) then
+                local id = itemId(clean(node))
+                if id and visible(node) then
+                    if items[id] then duplicate=true end
+                    items[id]=node
+                    count=count+1
+                end
+            end
+        end
+        if count==6 and not duplicate then return {root=root,header=header,items=items} end
+        if root:IsA("ScreenGui") then break end
+        root=root.Parent
+    end
+end
+local function findProgress()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    local roots = {gui.Parent}
+    if playerGui and playerGui~=gui.Parent then roots[#roots+1]=playerGui end
+    for _, parent in ipairs(roots) do
+        for _, screen in ipairs(parent:GetChildren()) do
+            if screen~=gui and screen:IsA("ScreenGui") and screen.Enabled then
+                for _, node in ipairs(screen:GetDescendants()) do
+                    if isLabel(node) and clean(node)=="ACCOUNTPROGRESS" and visible(node) then
+                        local group=locate(node)
+                        if group then return group end
+                    end
+                end
+            end
+        end
+    end
+end
+local function green(node,root)
+    while node and node~=root do
+        if node:IsA("GuiObject") and node.BackgroundTransparency<0.95 then
+            local c=node.BackgroundColor3
+            return c.G>0.12 and c.G>c.R*1.35 and c.G>c.B*1.025
+        end
+        node=node.Parent
+    end
+    return false
+end
+local group, nextSearch = nil, 0
+local function progressCount()
+    if not group and os.clock()>=nextSearch then
+        nextSearch=os.clock()+8
+        group=findProgress()
+    end
+    if not group then return nil end
+    if not visible(group.header) or clean(group.header)~="ACCOUNTPROGRESS"
+        or not group.header:IsDescendantOf(group.root) then group=nil return nil end
+    local count=0
+    for i,node in ipairs(group.items) do
+        local s=clean(node)
+        if not visible(node) or not node:IsDescendantOf(group.root) or itemId(s)~=i then
+            group=nil
+            return nil
+        end
+        if s=="READY"..targets[i] and green(node,group.root) then count=count+1 end
+    end
+    return count
+end
 local function readStat(key)
     local custom = cfg("READ_STAT", nil)
     if type(custom) == "function" then
@@ -258,15 +381,26 @@ local function stat(key)
     return "--"
 end
 local function updateStats()
+    local level = SHOW_STATS and stat("Level") or "--"
     if nameLine then
         local text = "@" .. LocalPlayer.Name
-        if SHOW_STATS then text = text .. "  LV " .. stat("Level") end
-        if alive and nameLine.Text ~= text then nameLine.Text = text end
+        if SHOW_STATS then text = text .. "  LV " .. level end
+        if alive then write(nameLine,text) end
     end
     if valueLine then
-        local text = (not nameLine and "LV " .. stat("Level") .. "  " or "")
+        local text = (not nameLine and "LV " .. level .. "  " or "")
             .. "BELI " .. stat("Beli") .. "  F " .. stat("Fragments")
-        if alive and valueLine.Text ~= text then valueLine.Text = text end
+        if not alive then return end
+        write(valueLine,text)
+        local success, count = pcall(progressCount)
+        if not success then group=nil count=nil end
+        local lv = tonumber(level)
+        local qualified = count==6 and lv and lv>=2800
+        readyLine.BackgroundColor3 = qualified and Color3.fromRGB(6,112,62)
+            or (count and lv) and Color3.fromRGB(133,69,8) or Color3.fromRGB(58,66,82)
+        write(readyLine, (count and tostring(count) or "?") .. "/6")
+        session.eligible = qualified == true
+        session.progress = count
     end
 end
 
@@ -299,22 +433,31 @@ task.spawn(function()
     if alive then stop(false) end
 end)
 
-if SHOW_FPS then
+if SHOW_FPS or FPS_LIMIT > 0 then
     local frames, last = 0, os.clock()
     listen(RunService.RenderStepped, function()
         frames = frames + 1
         local t = os.clock()
         if t - last >= 1 then
             local fps = math.floor(frames / (t - last) + 0.5)
-            fpsLabel.Text = "FPS: " .. fps
-            if fps >= 10 then
-                fpsLabel.TextColor3 = Color3.fromRGB(85, 230, 130)
-            elseif fps >= 5 then
-                fpsLabel.TextColor3 = Color3.fromRGB(255, 200, 60)
-            else
-                fpsLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+            local high = FPS_LIMIT > 0 and fps > FPS_LIMIT + math.max(2, FPS_LIMIT * 0.15)
+            highSamples = high and (highSamples + 1) or 0
+            if highSamples >= 2 then
+                applyLimit(true)
+                highSamples = 0
             end
-            repositionPing()
+            session.fps, session.limit, session.capProblem = fps, FPS_LIMIT, capProblem
+            if fpsLabel then
+                fpsLabel.Text = "FPS: " .. fps .. (capProblem and "!" or "")
+                if fps >= 10 then
+                    fpsLabel.TextColor3 = Color3.fromRGB(85, 230, 130)
+                elseif fps >= 5 then
+                    fpsLabel.TextColor3 = Color3.fromRGB(255, 200, 60)
+                else
+                    fpsLabel.TextColor3 = Color3.fromRGB(255, 85, 85)
+                end
+                repositionPing()
+            end
             frames = 0
             last   = t
         end
