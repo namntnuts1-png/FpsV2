@@ -1,5 +1,7 @@
--- InfoHUD 1.3.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
--- Ô xanh khi LV >= 2800 và 6/6 READY xanh. —/6 là chưa đọc đủ bảng.
+-- InfoHUD 1.4.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Ẩn tin ẩn thanh dưới. Ẩn map ẩn cảnh tĩnh. 6 mục mở chi tiết.
+-- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=true để ẩn ngay. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
+-- Chỉ xác nhận đủ khi LV >= 2800 và đủ sáu bằng chứng. ? là chưa biết.
 -- SHOW_ACCOUNT = false để ẩn tên. SHOW_STATS = false để ẩn cấp và tiền.
 -- Mặc định đọc LocalPlayer.Data hoặc leaderstats. "--" là chưa có dữ liệu.
 -- Có thể đặt _G.CONFIG.READ_STAT = function(player,key) ... return number end
@@ -8,7 +10,7 @@
 -- Mặc định giới hạn 15 FPS, đổi _G.CONFIG.FPS_LIMIT trước khi chạy nếu cần.
 -- Dừng HUD và các tác vụ của bản này bằng _G.UGAF_InfoHUD.stop().
 -- Dừng không khôi phục vật liệu/ánh sáng. Mở lại game để khôi phục.
--- HUD riêng cho bước thử 4/8. Chrome 1.0.22 chưa đọc hai dòng mới.
+-- Khi cần AutoFarm đọc màn hình, hãy bật Hiện tin và đóng bảng chi tiết.
 local function cfg(key, default)
     if _G.CONFIG and _G.CONFIG[key] ~= nil then
         return _G.CONFIG[key]
@@ -44,6 +46,7 @@ end
 local session, connections = {}, {}
 local alive = true
 local gui
+local releaseMap
 local function listen(signal, callback)
     if not alive then return end
     connections[#connections + 1] = signal:Connect(function(...)
@@ -55,6 +58,8 @@ local function stop(destroying)
     alive = false
     for _, c in ipairs(connections) do c:Disconnect() end
     connections = {}
+    if releaseMap then releaseMap() end
+    if session.disabled3D then pcall(function() RunService:Set3dRenderingEnabled(true) end) end
     if _G.UGAF_InfoHUD == session then _G.UGAF_InfoHUD = nil end
     if gui and not destroying then gui:Destroy() end
 end
@@ -136,51 +141,88 @@ if FIX_LAG then
     end)
 
 
-    local effects = {ParticleEmitter=true, Trail=true, Beam=true, Smoke=true,
-        Fire=true, Sparkles=true, PointLight=true, SpotLight=true, SurfaceLight=true}
-    local function optimizeObject(obj, initial)
-        local class = obj.ClassName
-        if effects[class] then
-            if obj.Enabled then obj.Enabled = false end
-        elseif class == "Decal" or class == "Texture" then
-            if obj.Transparency ~= 1 then obj.Transparency = 1 end
-        elseif initial and class == "Explosion" then
-            obj.Visible = false
-        elseif initial and class ~= "Terrain" and obj:IsA("BasePart") then
-            if obj.Material ~= Enum.Material.Plastic then obj.Material = Enum.Material.Plastic end
-            if obj.Reflectance ~= 0 then obj.Reflectance = 0 end
-            if obj.CastShadow then obj.CastShadow = false end
+end
+
+-- Chỉ thay đổi độ hiển thị cục bộ. Không xóa đối tượng, thay đổi va chạm hay địa hình.
+local mapHidden = cfg("HIDE_MAP", false) == true
+local hidden = setmetatable({}, {__mode="k"})
+local effects = {ParticleEmitter=true, Trail=true, Beam=true, Smoke=true,
+    Fire=true, Sparkles=true, PointLight=true, SpotLight=true, SurfaceLight=true}
+local skip = {Enemies=true, NPCs=true, Characters=true, Players=true, Boats=true,
+    SeaBeasts=true, Bosses=true, Monsters=true, Mobs=true}
+local function restore(obj, value)
+    if obj.LocalTransparencyModifier == 1 then obj.LocalTransparencyModifier = value end
+end
+releaseMap = function()
+    for obj, value in pairs(hidden) do pcall(restore,obj,value) end
+    hidden = setmetatable({}, {__mode="k"})
+end
+local function scenery(obj)
+    local node = obj.Parent
+    while node and node ~= Workspace do
+        if skip[node.Name] or node:FindFirstChildOfClass("Humanoid") or
+            node:FindFirstChildOfClass("AnimationController") then return false end
+        if node.Parent == Workspace then return node.Name == "Map" end
+        node = node.Parent
+    end
+    return false
+end
+local function optimize(obj)
+    local class = obj.ClassName
+    if effects[class] then
+        if FIX_LAG and obj.Enabled then obj.Enabled = false end
+    elseif class ~= "Terrain" and obj:IsA("BasePart") and obj.Anchored and scenery(obj) then
+        if mapHidden and hidden[obj]==nil and obj.Transparency<1 then
+            hidden[obj]=obj.LocalTransparencyModifier
+            obj.LocalTransparencyModifier=1
+        end
+        if FIX_LAG then
+            if obj.Material~=Enum.Material.Plastic then obj.Material=Enum.Material.Plastic end
+            if obj.Reflectance~=0 then obj.Reflectance=0 end
+            if obj.CastShadow then obj.CastShadow=false end
         end
     end
-    listen(Workspace.DescendantAdded, function(obj)
-        local k = obj.ClassName
-        if effects[k] or k == "Decal" or k == "Texture" then
-            pcall(optimizeObject, obj, false)
-        end
-    end)
-    -- Duyệt từng nhánh thay vì giữ một mảng toàn bộ bản đồ.
-    task.spawn(function()
-        local stack = {Workspace}
-        local count, started = 0, os.clock()
-        local function budget()
-            count = count + 1
-            if count >= 500 or (count % 20 == 0 and os.clock() - started >= 0.002) then
-                task.wait()
-                count, started = 0, os.clock()
-            end
-        end
-        while alive and #stack > 0 do
-            local parent = table.remove(stack)
-            for _, obj in ipairs(parent:GetChildren()) do
-                if not alive then return end
-                pcall(optimizeObject, obj, true)
-                stack[#stack + 1] = obj
-                budget()
-            end
-            budget()
-        end
+end
+local scanVersion=0
+local mapLink
+local function watchMap(root)
+    if mapLink then mapLink:Disconnect() mapLink=nil end
+    if not root then return end
+    mapLink=root.DescendantRemoving:Connect(function(obj)
+        local value=hidden[obj]
+        if alive and value~=nil then hidden[obj]=nil pcall(restore,obj,value) end
     end)
 end
+watchMap(Workspace:FindFirstChild("Map"))
+listen(Workspace.ChildAdded,function(obj)
+    if obj.Name=="Map" then watchMap(obj) end
+end)
+connections[#connections+1]={Disconnect=function() watchMap(nil) end}
+local function scan(root,version)
+    if not root then return end
+    local stack={root}
+    local n,t=0,os.clock()
+    while alive and #stack>0 and (not version or version==scanVersion) do
+        local obj=table.remove(stack)
+        pcall(optimize,obj)
+        for _,v in ipairs(obj:GetChildren()) do stack[#stack+1]=v end
+        n=n+1
+        if n>=240 or (n%16==0 and os.clock()-t>.0015) then
+            task.wait()
+            n,t=0,os.clock()
+        end
+    end
+end
+listen(Workspace.DescendantAdded,function(obj)
+    if (FIX_LAG and effects[obj.ClassName]) or ((FIX_LAG or mapHidden) and obj:IsA("BasePart") and obj.Anchored) then
+        pcall(optimize,obj)
+    end
+end)
+listen(Workspace.DescendantRemoving,function(obj)
+    local value=hidden[obj]
+    if value~=nil then hidden[obj]=nil pcall(restore,obj,value) end
+end)
+if FIX_LAG or mapHidden then task.spawn(scan, FIX_LAG and Workspace or Workspace:FindFirstChild("Map")) end
 
 local function makeLabel(y, size, x)
     local l = Instance.new("TextLabel")
@@ -248,9 +290,11 @@ local function box(parent,x,y,w,h,color)
     f.Parent = parent
     return f
 end
+local dock
 local nameLine,levelLine,valueLine,fragLine,readyLine,rail
 if SHOW_ACCOUNT or SHOW_STATS then
     local panel = box(gui,.009,.867,.982,.128,rgb(11,19,34))
+    dock = panel
     panel.Name = "InfoDock"
     panel.BackgroundTransparency = .045
     round(panel,.18)
@@ -306,112 +350,122 @@ local function write(label, text)
     label.Text = text
 end
 
--- Chỉ đọc nhãn hiển thị của cùng một bảng. Không đếm 6 vùng xanh tùy ý.
-local targets = {"GODHUMAN","CURSEDDUALKATANA","VALKYRIEHELM",
-                 "SKULLGUITAR","MIRRORFRACTAL","PULLLEVER"}
-local function clean(node)
-    return (node.ContentText or node.Text or ""):upper():gsub("[^A-Z0-9]", "")
+-- Chỉ dùng dữ liệu người chơi có sẵn ở máy. Không quét GUI hoặc gọi lệnh mua đồ.
+local targets = {
+    {"Godhuman","God Human"},
+    {"Cursed Dual Katana","CursedDualKatana"},
+    {"Valkyrie Helm","ValkyrieHelm"},
+    {"Skull Guitar","Soul Guitar","SkullGuitar","SoulGuitar"},
+    {"Mirror Fractal","MirrorFractal"},
+    {"Pull Lever","PulledLever","LeverPulled","HasPulledLever"}
+}
+local function verdict(v,lever)
+    if type(v)=="boolean" then return v end
+    if not lever and type(v)=="number" and v>=0 then return v>0 end
 end
-local function isLabel(node)
-    return node:IsA("TextLabel") or node:IsA("TextButton")
-end
-local function visible(node)
-    if not node.Parent then return false end
-    local current = node
-    while current do
-        if current:IsA("ScreenGui") then return current.Enabled and current.Parent ~= nil end
-        if current:IsA("GuiObject") and not current.Visible then return false end
-        current = current.Parent
+local function check(folder,alias,lever)
+    local node=folder:FindFirstChild(alias)
+    if not alias:find(" ") then
+        local v=verdict(folder:GetAttribute(alias),lever)
+        if v~=nil then return v end
     end
-    return false
-end
-local function itemId(s)
-    for i, target in ipairs(targets) do
-        if s:sub(-#target) == target then return i end
+    if not node then return end
+    if not lever and node:IsA("Tool") then return true end
+    if node:IsA("ValueBase") then return verdict(node.Value,lever) end
+    for _,key in ipairs(lever and {"Pulled"} or {"Owned","Count","Amount"}) do
+        local item=node:FindFirstChild(key)
+        local v=verdict(node:GetAttribute(key),lever)
+        if v==nil and item and item:IsA("ValueBase") then v=verdict(item.Value,lever) end
+        if v~=nil then return v end
     end
 end
-local function locate(header)
-    local root = header.Parent
-    for _=1,5 do
-        if not root then break end
-        local items, count, duplicate = {},0,false
-        for _, node in ipairs(root:GetDescendants()) do
-            if isLabel(node) then
-                local id = itemId(clean(node))
-                if id and visible(node) and (not header.AbsolutePosition or node.AbsolutePosition.Y >= header.AbsolutePosition.Y) and not clean(node):find("^SWORD") and not clean(node):find("^GUN") then
-                    if items[id] then duplicate=true end
-                    items[id]=node
-                    count=count+1
-                end
+local function progressCount()
+    local roots={LocalPlayer}
+    for _,key in ipairs({"Data","Inventory","Backpack","Materials","QuestProgress"}) do
+        local folder=LocalPlayer:FindFirstChild(key)
+        if folder then roots[#roots+1]=folder end
+    end
+    if LocalPlayer.Character then roots[#roots+1]=LocalPlayer.Character end
+    local initial=#roots
+    for j=2,initial do
+        for _,key in ipairs({"Inventory","Materials","Weapons","Accessories","FightingStyles","Quests","Progress","Unlocks"}) do
+            local f=roots[j]:FindFirstChild(key)
+            if f then roots[#roots+1]=f end
+        end
+    end
+    local results,yes,unknown={},0,0
+    for i,keys in ipairs(targets) do
+        local positive,negative=false,false
+        for _,root in ipairs(roots) do
+            for _,key in ipairs(keys) do
+                local found=check(root,key,i==6)
+                if found==true then positive=true elseif found==false then negative=true end
             end
         end
-        if count==6 and not duplicate then return {root=root,header=header,items=items} end
-        if root:IsA("ScreenGui") then break end
-        root=root.Parent
+        local state="?"
+        if positive and not negative then state="OK" yes=yes+1
+        elseif negative and not positive then state="NO"
+        else unknown=unknown+1 end
+        results[i]=state.."   "..keys[1]
     end
+    return yes,unknown,table.concat(results,"\n")
 end
-local function inspectScreen(screen)
-    if screen==gui or not screen:IsA("ScreenGui") or not screen.Enabled then return end
-    for _, node in ipairs(screen:GetDescendants()) do
-        if isLabel(node) and clean(node)=="ACCOUNTPROGRESS" and visible(node) then
-            local candidate=locate(node)
-            if candidate then return candidate end
-        end
-    end
+local infoVisible=cfg("SHOW_INFO",true)~=false
+local function button(x,width)
+    local btn=Instance.new("TextButton")
+    btn.Size=UDim2.new(0,width,0,28)
+    btn.Position=UDim2.new(1,x,0,7)
+    btn.Font=Enum.Font.GothamBold
+    btn.TextSize=12
+    btn.TextColor3=rgb(221,239,255)
+    btn.BackgroundColor3=rgb(17,32,51)
+    btn.BackgroundTransparency=.08
+    btn.BorderSizePixel=0
+    btn.ZIndex=1010
+    btn.Parent=gui
+    round(btn,.25)
+    return btn
 end
-local function findProgress()
-    local roots = {gui.Parent}
-    local seen = {}
-    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-    if playerGui then roots[#roots+1]=playerGui end
-    local okCore,core = pcall(function() return game:GetService("CoreGui") end)
-    if okCore and core then roots[#roots+1]=core end
-    local function search(parent,depth)
-        if seen[parent] then return end
-        seen[parent]=true
-        for _,child in ipairs(parent:GetChildren()) do
-            local okChild,result=pcall(function()
-                if child:IsA("Folder") and depth<2 then return search(child,depth+1) end
-                return inspectScreen(child)
-            end)
-            if okChild and result then return result end
-        end
-    end
-    for _,parent in ipairs(roots) do
-        local success,found=pcall(search,parent,0)
-        if success and found then return found end
-    end
+local info=button(-65,59)
+local map=button(-137,67)
+local list=button(-197,55)
+list.Text="6 mục"
+local detail=Instance.new("TextLabel")
+detail.Size=UDim2.new(0,196,0,135)
+detail.Position=UDim2.new(1,-202,0,40)
+detail.Font=Enum.Font.Code
+detail.TextSize=14
+detail.TextColor3=rgb(223,242,255)
+detail.BackgroundColor3=rgb(12,23,38)
+detail.Text="Đang đọc…"
+detail.ZIndex=1010
+detail.Visible=false
+detail.Parent=gui
+round(detail,.08)
+local function refresh()
+    if dock then dock.Visible=infoVisible end
+    info.Visible=dock~=nil
+    info.Text=infoVisible and "Ẩn tin" or "Hiện tin"
+    map.Text=mapHidden and "Hiện map" or "Ẩn map"
+    session.mapHidden=mapHidden
+    session.infoVisible=infoVisible
 end
-local function green(node,root)
-    while node and node~=root do
-        if node:IsA("GuiObject") and node.BackgroundTransparency<0.95 then
-            local c=node.BackgroundColor3
-            return c.G>0.12 and c.G>c.R*1.35 and c.G>c.B*1.025
-        end
-        node=node.Parent
-    end
-    return false
+session.setInfo=function(on)
+    if not alive then return end
+    infoVisible=on==true
+    refresh()
 end
-local group, nextSearch = nil, 0
-local function progressCount()
-    if not group and os.clock()>=nextSearch then
-        nextSearch=os.clock()+8
-        group=findProgress()
-    end
-    if not group then return nil end
-    if not visible(group.header) or clean(group.header)~="ACCOUNTPROGRESS"
-        or not group.header:IsDescendantOf(group.root) then group=nil return nil end
-    local count=0
-    for i,node in ipairs(group.items) do
-        local s=clean(node)
-        if not visible(node) or not node:IsDescendantOf(group.root) or itemId(s)~=i then
-            group=nil
-            return nil
-        end
-        if s=="READY"..targets[i] and green(node,group.root) then count=count+1 end
-    end
-    return count
+session.setMapHidden=function(on)
+    if not alive or mapHidden==(on==true) then return end
+    mapHidden=on==true
+    refresh()
+    scanVersion=scanVersion+1
+    if mapHidden then task.spawn(scan,Workspace:FindFirstChild("Map"),scanVersion) else releaseMap() end
 end
+listen(info.Activated,function() session.setInfo(not infoVisible) end)
+listen(map.Activated,function() session.setMapHidden(not mapHidden) end)
+listen(list.Activated,function() detail.Visible=not detail.Visible end)
+refresh()
 local function readStat(key)
     local custom = cfg("READ_STAT", nil)
     if type(custom) == "function" then
@@ -431,31 +485,34 @@ local function stat(key)
     return "--"
 end
 local function updateStats()
-    local level = SHOW_STATS and stat("Level") or "--"
+    local level = stat("Level")
     if nameLine then
         local text = "Name: " .. LocalPlayer.Name
 
         if alive then write(nameLine,text) end
     end
+    local success,count,unknown,summary=pcall(progressCount)
+    if not success then count,unknown,summary=0,6,"Chưa đọc được dữ liệu" end
+    if detail.Text~=summary then detail.Text=summary end
+    session.details=summary
+    session.unknown=unknown
+    session.progress=count
+    session.eligible=count==6 and (tonumber(level) or 0)>=2800
     if valueLine then
         local beli, frag = stat("Beli"), stat("Fragments")
         if not alive then return end
         write(levelLine,"LV " .. level)
         write(valueLine,"BELI  " .. beli)
         write(fragLine,"F  " .. frag)
-        local success, count = pcall(progressCount)
-        if not success then group=nil count=nil end
         local lv = tonumber(level)
-        local qualified = count==6 and lv and lv>=2800
+        local qualified = session.eligible
         local accent = qualified and rgb(93,248,183)
-            or (count and lv) and rgb(255,202,112) or rgb(177,197,225)
+            or (unknown==0 and lv) and rgb(255,202,112) or rgb(177,197,225)
         rail.BackgroundColor3 = accent
         readyLine.TextColor3 = accent
         readyLine.BackgroundColor3 = qualified and rgb(9,71,59)
-            or (count and lv) and rgb(75,48,23) or rgb(34,49,72)
-        write(readyLine, count and (count .. "/6") or "—/6")
-        session.eligible = qualified == true
-        session.progress = count
+            or (unknown==0 and lv) and rgb(75,48,23) or rgb(34,49,72)
+        write(readyLine, unknown==0 and (count .. "/6") or (count .. "+?"))
     end
 end
 
