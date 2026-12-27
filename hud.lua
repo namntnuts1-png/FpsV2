@@ -1,13 +1,10 @@
--- InfoHUD 1.4.7 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
--- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng. 6 mục mở chi tiết.
+-- InfoHUD 1.4.9 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng.
+-- Đọc RealKid (Account Progress) hoặc Lucious (Roadmap) mỗi 5 giây, kể cả khi ẩn.
+-- ? = không đủ bằng chứng. CHỜ = đợi lần xác nhận thứ hai ở cùng menu, LV >= 2800.
+-- Nếu cần chẩn đoán, xem _G.UGAF_InfoHUD.kaitun và _G.UGAF_InfoHUD.readStatus.
 -- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=false để bắt đầu với map hiện. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
--- READ_INVENTORY=false nếu muốn tắt bước hỏi kho của người chơi hiện tại.
 -- NEAR_RADIUS=140 (stud), đặt 0 để bỏ lượt kiểm tra bổ sung quanh nhân vật.
--- Chỉ xác nhận xanh sau hai lần đọc đủ sáu mục và cùng LV >= 2800.
--- Nếu kho trả nil, thử đọc dữ liệu riêng đã tải và thẻ trong danh sách đồ đã sở hữu.
--- Nếu chưa có thẻ, chọn Vật Phẩm và giữ mỗi nhóm vài giây. Nút 6 mục chỉ mở bảng HUD.
--- Chỉ nhớ trong phiên hiện tại. Dữ liệu cũ không tự cho phép báo xanh.
--- Không ghi đè trạng thái bằng tên nhân vật, cấp hoặc bảng của script khác.
 -- SHOW_ACCOUNT = false để ẩn tên. SHOW_STATS = false để ẩn cấp và tiền.
 -- Mặc định đọc LocalPlayer.Data hoặc leaderstats. "--" là chưa có dữ liệu.
 -- Có thể đặt _G.CONFIG.READ_STAT = function(player,key) ... return number end
@@ -16,7 +13,7 @@
 -- Mặc định giới hạn 10 FPS, đổi _G.CONFIG.FPS_LIMIT trước khi chạy nếu cần.
 -- Dừng HUD và các tác vụ của bản này bằng _G.UGAF_InfoHUD.stop().
 -- Dừng không khôi phục vật liệu/ánh sáng. Mở lại game để khôi phục.
--- Khi cần AutoFarm đọc màn hình, hãy bật Hiện tin và đóng bảng chi tiết.
+-- Để AutoFarm đọc màn hình, hãy bật Hiện tin.
 local config={}
 if type(_G.CONFIG)=="table" then
     for key,value in pairs(_G.CONFIG) do config[key]=value end
@@ -53,7 +50,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.4.7"}, {}
+local session, connections = {version="1.4.9"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -597,813 +594,215 @@ local function write(label, text)
     label.Text = text
 end
 
--- Chỉ kiểm tra đồ của chính người chơi. Không mua, đổi trang bị hoặc sửa tiến độ.
-local targets = {
-    {"Godhuman","God Human"},
-    {"Cursed Dual Katana","CursedDualKatana"},
-    {"Valkyrie Helm","ValkyrieHelm"},
-    {"Skull Guitar","Soul Guitar","SkullGuitar","SoulGuitar"},
-    {"Mirror Fractal","MirrorFractal"},
-    {"Pull Lever","PullLever","Pulled Lever","PulledLever","LeverPulled","HasPulledLever"}
-}
-local function verdict(v,lever)
-    if type(v)=="boolean" then return v end
-    if not lever and type(v)=="number" and v>=0 then return v>0 end
-end
-local function check(folder,alias,lever)
-    local node=folder:FindFirstChild(alias)
-    local state
-    local function merge(v)
-        if v==nil then return end
-        if state~=nil and v~=state then state="?" else state=v end
-    end
-    if not alias:find(" ") then
-        merge(verdict(folder:GetAttribute(alias),lever))
-    end
-    if not node then return state end
-    if not lever and (node:IsA("Tool") or node:IsA("Accessory")) then merge(true) end
-    if node:IsA("ValueBase") then merge(verdict(node.Value,lever)) end
-    for _,key in ipairs(lever and {"Pulled","Completed"} or {"Owned","Unlocked","Count","Amount","Quantity"}) do
-        local item=node:FindFirstChild(key)
-        merge(verdict(node:GetAttribute(key),lever))
-        if item and item:IsA("ValueBase") then merge(verdict(item.Value,lever)) end
-    end
-    return state
-end
--- Only visible Roblox inventory entries. Do not read unrelated overlays or shops.
-local seenInBag={}
-local viLower={}
-if utf8 and utf8.codes and utf8.char then
-    local upper="ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬĐÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴ"
-    local lower="àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
-    local names={}
-    for _,c in utf8.codes(lower) do names[#names+1]=utf8.char(c) end
-    local i=0
-    for _,c in utf8.codes(upper) do i=i+1 viLower[utf8.char(c)]=names[i] end
-end
-local function normalized(text)
-    local v=text:lower():gsub("<br%s*/?>"," "):gsub("<[^>]+>",""):gsub(" "," ")
-    v=v:gsub("[\194-\244][\128-\191]+",viLower):gsub("%s+"," ")
-    return v:match("^%s*(.-)%s*$")
-end
-local bagNames={}
-for i=1,5 do
-    for _,name in ipairs(targets[i]) do bagNames[normalized(name)]=i end
-end
-for i,aliases in ipairs({
-    {"Thần Diệt Quyền","Thần diệt quyền"},
-    {"Song Kiếm Nhật Bị Nguyền","Song Kiếm Nhật bị nguyền","Song Kiếm Bị Nguyền","Song Kiếm Nhật Bị Nguyền Rủa"},
-    {"Mũ Valkyrie","Mũ Chiến Binh Valkyrie"},
-    {"Đàn Guitar Linh Hồn","Guitar Linh Hồn","Đàn Guitar Đầu Lâu","Guitar Đầu Lâu","Đàn Linh Hồn"},
-    {"Mảnh Gương","Mảnh Vỡ Gương"}
-}) do
-    for _,name in ipairs(aliases) do bagNames[normalized(name)]=i end
-end
--- Kho riêng của người chơi. Không dùng bảng tiến độ bên ngoài hay danh sách bán đồ.
-local inventoryEnabled=cfg("READ_INVENTORY",true) and game.GameId==994732206
-local inventory,invBusy,invStart,nextRead,invAt={},false,0,0,0
-local invStatus=inventoryEnabled and "Kho đang chờ"
-    or (not cfg("READ_INVENTORY",true) and "Kho đã tắt" or "Kho ngoài Blox Fruits")
-local leverNames={}
-for _,alias in ipairs(targets[6]) do leverNames[normalized(alias)]=true end
-local groups={owneditems=true,inventory=true,items=true,data=true,materials=true,weapons=true,
-    swords=true,guns=true,accessories=true,melee=true,fightingstyles=true,
-    fightingstylesowned=true,progress=true,questprogress=true,unlocks=true,quests=true}
-local function entryState(index,entry)
-    if type(entry)~="table" then
-        if type(entry)=="boolean" then return entry end
-        if index~=6 then return verdict(tonumber(entry),false) end
-        return nil
-    end
-    if index==6 then
-        for _,key in ipairs({"Pulled","pulled","LeverPulled","Completed","completed"}) do
-            if type(entry[key])=="boolean" then return entry[key] end
-        end
-        return nil
-    end
-    local yes=false
-    for _,key in ipairs({"Owned","owned","Unlocked","unlocked","Count","count",
-                         "Amount","amount","Quantity","quantity"}) do
-        local raw=entry[key]
-        if raw~=nil then
-            local value=verdict(raw,false)
-            if type(raw)=="string" then
-                if raw=="true" or raw=="false" then value=raw=="true"
-                else value=verdict(tonumber(raw),false) end
-            end
-            if value~=true then return value end
-            yes=true
+-- Chỉ đọc nhãn của bảng tiến độ. Không bấm, mở hay thay đổi menu Kaitun.
+local pollKaitun
+do
+    local itemId={
+        godhuman=1, curseddualkatana=2, cdk=2, valkyriehelm=3,
+        skullguitar=4, soulguitar=4, mirrorfractal=5, pulllever=6, pulllerver=6
+    }
+    local sections={accountprogress="RealKid",roadmap="Lucious"}
+    local boundaries={
+        milestones=true, topweapons=true, accountstats=true, accountoverview=true,
+        inventoryitems=true, tasks=true, settings=true, config=true, configuration=true,
+        targets=true, goals=true
+    }
+    local brands={
+        realkidhub="RealKid", realkidhubkaitun="RealKid",
+        luciouskaitun1max="Lucious"
+    }
+
+    -- Lập bảng tra một lần cho cả hai hướng "READY GodHuman" và "GodHuman READY".
+    local words={"ready","done","locked"}
+    local paired={}
+    for alias,id in pairs(itemId) do
+        for _,word in ipairs(words) do
+            local pair={id=id,state=word}
+            paired[word..alias]=pair
+            paired[alias..word]=pair
         end
     end
-    -- Vật liệu phải có số lượng dương hoặc cờ sở hữu rõ ràng.
-    if yes then return true end
-    if index~=5 and type(entry.Name or entry.name)=="string" then return true end
-end
-local function parseInventory(entries)
-    local matches,conflict,visited={},{},{}
-    local total,remaining=0,4096
-    local function item(name,entry)
-        if type(name)~="string" then return end
-        local key=normalized(name)
-        total=total+1
-        local index=bagNames[key] or (leverNames[key] and 6)
-        if not index or conflict[index] then return end
-        local state=entryState(index,entry)
-        if state==nil then return end
-        if matches[index]~=nil and state~=matches[index] then
-            matches[index]=nil
-            conflict[index]=true
-        else
-            matches[index]=state
+    local function classify(node)
+        local raw=node.Text
+        if not raw or #raw==0 or #raw>512 then return end
+        if raw:find("<",1,true) then raw=raw:gsub("<[^>]->","") end
+        local n=raw:match("^%s*([0-6])%s*/%s*6%s*$")
+        if n then return {total=tonumber(n)} end
+        local s=raw:lower():gsub("[^a-z0-9]","")
+        if brands[s] then return {brand=brands[s]} end
+        if sections[s] then return {section=sections[s]} end
+        if boundaries[s] then return {boundary=true} end
+        if itemId[s] then return {id=itemId[s]} end
+        if s=="ready" or s=="done" or s=="locked" then return {state=s} end
+        local pair=paired[s]
+        if pair then return {id=pair.id,state=pair.state} end
+    end
+
+    local function contains(parent,node)
+        return parent==node or node:IsDescendantOf(parent)
+    end
+    local function shown(node)
+        while node do
+            if node:IsA("ScreenGui") and not node.Enabled then return false end
+            if node:IsA("GuiObject") and not node.Visible then return false end
+            node=node.Parent
         end
+        return true
     end
-    local function visit(rows,depth)
-        if depth>5 or visited[rows] then return end
-        visited[rows]=true
-        for k,v in pairs(rows) do
-            remaining=remaining-1
-            if remaining<0 then return end
-            local key=type(k)=="string" and normalized(k) or ""
-            if type(v)=="table" and groups[(key:gsub(" ",""))] then
-                visit(v,depth+1)
-            elseif type(v)=="table" and type(v.Name or v.name)=="string" then
-                item(v.Name or v.name,v)
-            elseif bagNames[key] or leverNames[key] then
-                item(k,v)
-            elseif type(k)=="number" and type(v)=="table" then
-                visit(v,depth+1)
-            end
-        end
-    end
-    visit(entries,0)
-    if remaining<0 then return nil,"Kho quá nhiều dòng" end
-    if total==0 then return nil,"Kho trống hoặc sai định dạng" end
-    local count=0
-    for i=1,6 do
-        if conflict[i] then matches[i]="?" end
-        if matches[i]==true then count=count+1 end
-    end
-    return matches,"Kho: "..total.." dòng · "..count.." khớp"
-end
--- Một số bản giao diện lưu dữ liệu của chính người chơi trong StringValue
--- hoặc thuộc tính Inventory. Chỉ giải mã JSON ở máy, không gửi yêu cầu mới.
-local decodedCache={}
-local function localItems()
-    local result={}
-    for _,owner in ipairs({LocalPlayer,LocalPlayer:FindFirstChild("Data")}) do
-        for _,field in ipairs({"Inventory","OwnedItems","Materials","FightingStyles","QuestProgress"}) do
-            local obj=owner:FindFirstChild(field)
-            local raw=obj and obj:IsA("StringValue") and obj.Value or owner:GetAttribute(field)
-            if type(raw)=="string" and #raw<=524288 and raw:match("^%s*[%[{]") then
-                local id=owner.Name.."."..field
-                local cache=decodedCache[id]
-                if not cache or cache.raw~=raw then
-                    local ok,rows=pcall(function()
-                        local data=game:GetService("HttpService"):JSONDecode(raw)
-                        if type(data)=="table" and data.success~=false and data.Success~=false then
-                            return parseInventory(data)
-                        end
-                    end)
-                    cache={raw=raw,items=ok and rows or {}}
-                    decodedCache[id]=cache
-                end
-                for i,value in pairs(cache.items) do
-                    if result[i]~=nil and result[i]~=value then result[i]="?"
-                    else result[i]=value end
-                end
-            end
-        end
-    end
-    return result
-end
-local function fetchOwnInventory()
-    local storage=game:GetService("ReplicatedStorage")
-    local remotes=storage:FindFirstChild("Remotes")
-    local reader=remotes and remotes:FindFirstChild("CommF_")
-    if not reader or not reader:IsA("RemoteFunction") then return nil,"Kho chưa sẵn sàng" end
-    -- Cùng một lần đọc. Phân biệt không có dữ liệu, trả cờ, và dữ liệu JSON.
-    -- Không ghi nội dung phản hồi vào nhật ký hay gọi thêm lệnh khác.
-    local entries,payload=reader:InvokeServer("getInventory")
-    if entries==true and payload~=nil then entries=payload end
-    if type(entries)=="string" then
-        if #entries>524288 then return nil,"Kho: chuỗi quá dài" end
-        if not entries:match("^%s*[%[{]") then return nil,"Kho: chuỗi, chưa có danh sách" end
-        local ok,decoded=pcall(function()
-            return game:GetService("HttpService"):JSONDecode(entries)
-        end)
-        if not ok or type(decoded)~="table" then return nil,"Kho: JSON sai định dạng" end
-        entries=decoded
-    end
-    if entries==nil then return nil,"Kho: nil · mở Túi Đồ" end
-    if type(entries)=="boolean" then return nil,"Kho: "..tostring(entries).." · mở Túi Đồ" end
-    if type(entries)~="table" then return nil,"Kho: "..type(entries).." · mở Túi Đồ" end
-    if entries.Success==false or entries.success==false then return nil,"Kho: đọc không thành công" end
-    return parseInventory(entries)
-end
-local function requestInventory()
-    if not inventoryEnabled then return end
-    local now=os.clock()
-    if invBusy then
-        if now-invStart>=12 then invStatus="Kho phản hồi chậm" end
-        return
-    end
-    if now<nextRead then return end
-    invBusy,invStart=true,now
-    invStatus="Đang đọc kho…"
-    task.spawn(function()
-        local ok,found,status=pcall(fetchOwnInventory)
-        if not alive then return end
-        invBusy=false
-        local fresh=os.clock()-invStart<12
-        inventory=(ok and fresh and found) or {}
-        invAt=os.clock()
-        invStatus=not fresh and "Kho phản hồi chậm" or (ok and status) or "Không đọc được kho"
-        -- Nếu game chưa tải xong đối tượng đọc kho, chưa có lệnh nào được gửi.
-        local delay=ok and status=="Kho chưa sẵn sàng" and 3 or ((ok and found) and 30 or 45)
-        nextRead=os.clock()+delay
-    end)
-end
--- Xác nhận đúng cửa sổ trước khi đọc nhãn vật phẩm.
--- Không tìm chữ trên toàn màn hình, bảng nhiệm vụ hay menu ngoài.
-local bagStatus="Túi: đang tìm cửa sổ"
-local bagCurrent,bagPrevious={},{}
-local bagRoots={"Inventory","InventoryFrame","InventoryWindow","InventoryMenu",
-    "ItemInventory","ItemStorage","Túi Đồ","Túi đồ"}
-local ignoreUI={shop=true,store=true,catalog=true,market=true,template=true,
-    preview=true,tooltip=true,description=true,recipes=true,crafting=true,
-    requirements=true,required=true,locked=true,search=true,searchbar=true,
-    searchbox=true,itemdetails=true,details=true,notowned=true,unowned=true}
-local function visible(obj)
-    if obj:IsA("ScreenGui") then return obj.Enabled~=false end
-    if obj:IsA("GuiObject") then return obj.Visible~=false end
-    return true
-end
-local function inside(root,main,checkControl)
-    local p=root
-    while p and p~=main do
-        if not visible(p) or (not checkControl and ignoreUI[p.Name:lower()]) then return false end
-        p=p.Parent
-    end
-    return p==main
-end
-local function textOf(o)
-    if not (o:IsA("TextLabel") or o:IsA("TextButton")) then return "" end
-    local text=o.ContentText
-    if not text or text=="" then text=o.Text end
-    return normalized(text or "")
-end
--- Nhận diện bảng Túi Đồ kể cả khi nằm ngoài Main. Chỉ đọc tên món bên
--- trong một bảng đã xác định. Không lấy danh sách từ HUD hay cửa hàng.
--- Chỉ đối chiếu toàn bộ tên, kể cả khi Roblox tách chữ, chèn ký tự
--- không in được, hoặc dùng một tên tiếng Anh và một bản dịch khác nhau.
-local baseLetters={}
-if utf8 and utf8.codes then
-    for letter,chars in pairs({a="áàảãạâấầẩẫậăắằẳẵặ",e="éèẻẽẹêếềểễệ",
-        i="íìỉĩị",o="óòỏõọôốồổỗộơớờởỡợ",u="úùủũụưứừửữự",y="ýỳỷỹỵ",d="đ"}) do
-        for _,code in utf8.codes(chars) do baseLetters[utf8.char(code)]=letter end
-    end
-end
-local function keyOf(text)
-    local s=normalized(text):gsub("[\204\205][\128-\191]",""):gsub("[\194-\244][\128-\191]+",baseLetters)
-    s=s:gsub("\226\128[\128-\143]",""):gsub("\226\128\175",""):gsub("\239\187\191","")
-    return (s:gsub("[%s_%-]",""))
-end
-local itemKeys={valkyriehelmet=3}
-for alias,i in pairs(bagNames) do itemKeys[keyOf(alias)]=i end
-local categories={phukien=true,accessory=true,accessories=true,kiem=true,sword=true,
-    swords=true,sung=true,gun=true,guns=true,vatlieu=true,nguyenlieu=true,
-    material=true,materials=true,vo=true,melee=true,fightingstyle=true}
-local function categoryTab(text)
-    local key=keyOf(text)
-    local group=key:match("^(.-)%(%d+%)$")
-    return group and (categories[group] or group=="tatca" or group=="all")
-end
-local function nameIndex(text)
-    if not text or text=="" or #text>256 then return end
-    text=text:gsub("×","x")
-    local value,amount=text:match("^(.-)%s+[xX]%s*(%d+)$")
-    if not value then value,amount=text:match("^(.-)%s*%((%d+)%)$") end
-    local key=keyOf(value or text)
-    local index=itemKeys[key]
-    if not index then
-        local kind,rest=(value or text):match("^([^:]+):%s*(.+)$")
-        if kind and categories[keyOf(kind)] then index=itemKeys[keyOf(rest)] end
-    end
-    return index,tonumber(amount)
-end
--- Chẩn đoán chỉ ghi loại nhãn trong Túi Đồ và vị trí tương đối.
--- Không in chữ lạ, ô nhập, tên tài khoản, key hay nội dung từ script khác.
-local probe=false
-local probeText="Mở Túi Đồ để kiểm tra"
-local probeNames={"Godhuman","Song Kiếm","Mũ Valkyrie","Guitar","Mảnh Gương"}
-local probeLabels={tuido="Túi Đồ",inventory="Inventory",kiem="Kiếm",sword="Kiếm",
-    sung="Súng",gun="Súng",phukien="Phụ kiện",accessory="Phụ kiện",balo="Ba lô",
-    khobau="Kho báu",khocatgiu="Kho cất giữ",timkiem="Tìm kiếm",search="Tìm kiếm",
-    kiemtushita="Kiếm Tushita",tushita="Tushita",dinhbagai="Đinh Ba Gai",
-    songkiem="Song Kiếm (phần)",nhatbi="Nhật Bị (phần)",nguyen="Nguyền (phần)",
-    mu="Mũ (phần)",valkyrie="Valkyrie (phần)",tatca="Tất cả",all="Tất cả"}
-local function probeName(obj,text)
-    local id=nameIndex(text) or nameIndex(obj.Text or "")
-    if id then return probeNames[id] end
-    local key=keyOf(text):gsub("%(%d+%)$","")
-    return probeLabels[key] or (categories[key] and "Loại đồ") or "Chữ khác"
-end
-local function coords(obj)
-    local ok,value=pcall(function()
-        local p,size=obj.AbsolutePosition,obj.AbsoluteSize
-        local v=Workspace.CurrentCamera.ViewportSize
-        if v.X<=0 or v.Y<=0 then return "--" end
-        return string.format("%.0f,%.0f",(p.X+size.X/2)*100/v.X,(p.Y+size.Y/2)*100/v.Y)
-    end)
-    return ok and value or "--"
-end
-local previousRoot,previousTitle,previousMarker,previousTab
-local function heading(obj)
-    local t=keyOf(textOf(obj)):gsub("%(%d+%)$","")
-    return t=="tuido" or t=="tuivatpham" or t=="inventory" or t=="iteminventory"
-end
-local function marker(obj)
-    if obj:IsA("TextBox") then
-        local t=keyOf(obj.PlaceholderText or "")
-        return t:find("timkiem",1,true) or t:find("search",1,true)
-    end
-    local t=keyOf(textOf(obj))
-    return t:match("^tatca%(%d+%)$") or t:match("^all%(%d+%)$")
-        or t=="khocatgiu" or t=="balo" or t=="backpack" or t=="itemstorage"
-        or t=="timkiem" or t=="search" or t:match("^tuychinh%(%d+%)$") or t=="builds"
-end
-local function findOpenBag(pg,main)
-    if previousRoot and previousTitle and previousTab and previousMarker
-        and inside(previousRoot,pg) and inside(previousTitle,previousRoot,true)
-        and inside(previousMarker,previousRoot,true) and inside(previousTab,previousRoot,true)
-        and heading(previousTitle) and marker(previousMarker) and categoryTab(textOf(previousTab)) then
-        return previousRoot,nil,true
-    end
-    previousRoot,previousTitle,previousMarker,previousTab=nil,nil,nil,nil
-    local queue={pg}
-    local titles,markers,layouts,known,tabs,content={},{},{},{},{},{}
-    local function mark(obj,registry)
-        local p=obj.Parent
-        for _=1,16 do
-            if not p or p==pg or p==main then break end
-            registry[p]=obj
-            p=p.Parent
-        end
-    end
-    local pos,since=1,os.clock()
-    while pos<=#queue and pos<=14000 do
-        if pos%96==0 and os.clock()-since>.002 then
-            task.wait()
-            if not alive then return end
-            since=os.clock()
-        end
-        local obj=queue[pos]
-        pos=pos+1
-        local name=obj.Name:lower()
-        if visible(obj) and (not ignoreUI[name] or obj:IsA("TextBox") or name=="searchbar" or name=="search" or name=="template") then
-            if obj:IsA("ScrollingFrame") or obj:IsA("UIGridLayout") then
-                mark(obj,layouts)
-                layouts[obj]=obj
-            end
-            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                local text=textOf(obj)
-                if #text<100 then
-                    if heading(obj) then titles[#titles+1]=obj end
-                    if marker(obj) then mark(obj,markers) end
-                    if categoryTab(text) then mark(obj,tabs) end
-                    if categories[keyOf(text)] then mark(obj,content) end
-                end
-            elseif obj~=pg and obj~=main and not obj:IsA("GuiButton") then
-                for _,key in ipairs(bagRoots) do
-                    if obj.Name==key then known[#known+1]=obj break end
-                end
-            end
-            for _,child in ipairs(obj:GetChildren()) do
-                if #queue>=14001 then break end
-                queue[#queue+1]=child
-            end
-        end
-    end
-    -- Tiêu đề, ô tìm, thanh lọc và thẻ đồ có thể thuộc bốn nhánh khác nhau.
-    -- Không lấy ngay nút Túi Đồ bên trái hay hàng tab ở đầu cửa sổ.
-    local best,score,bestTitle,verified=nil,0,nil,false
-    local function consider(p,title,named)
-        if not p or p==pg or p==main or not inside(p,pg) then return end
-        local native=main and inside(p,main)
-        local strong=title and markers[p] and tabs[p] and content[p]
-        if p:IsA("ScreenGui") and not named and not strong then return end
-        if not strong and not (layouts[p] and (native or markers[p])) then return end
-        local quality=(strong and 100 or 0)+(content[p] and 24 or 0)+(tabs[p] and 8 or 0)
-            +(markers[p] and 4 or 0)+(title and 2 or 0)+(named and 1 or 0)+(native and 1 or 0)
-        if quality>score then
-            best,score,bestTitle,verified=p,quality,title,not not strong
-        end
-    end
-    for _,title in ipairs(titles) do
-        local p=title.Parent
-        for _=1,16 do
-            if not p or p==pg or p==main then break end
-            consider(p,title,false)
-            p=p.Parent
-        end
-    end
-    for _,p in ipairs(known) do consider(p,nil,true) end
-    if best then
-        if verified then
-            previousRoot,previousTitle,previousMarker,previousTab=best,bestTitle,markers[best],tabs[best]
-        end
-        return best,nil,verified
-    end
-    return nil,pos>14000 and "Túi: giao diện quá lớn"
-        or #titles>0 and "Túi: có tên, thiếu vùng đồ"
-        or #known>0 and "Túi: chưa có danh sách" or "Túi: chưa thấy tiêu đề"
-end
-local function quantity(text,allowPlain)
-    text=text:gsub("×","x")
-    local n=text:match("^x%s*(%d+)$") or text:match("^(%d+)%s*x$")
-    if not n and allowPlain then n=text:match("^(%d+)$") end
-    return tonumber(n)
-end
-local function matchCard(obj,root,inList,strong,text,split)
-    local index,amount=nameIndex(text)
-    local card=obj.Parent
-    if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-        if not index and obj.Text and obj.Text~="" then index,amount=nameIndex(obj.Text) end
-        if not index and split then index,amount=nameIndex(split) end
-    elseif (inList or strong) and (obj:IsA("Frame") or obj:IsA("ImageButton") or obj:IsA("ImageLabel")) then
-        index=nameIndex(obj.Name)
-        if not index then
-            local data=obj:GetAttribute("ItemName")
-            if type(data)=="string" then index=nameIndex(data) end
-        end
-        card=obj
-    end
-    if not index or not card then return end
-    if card==root or card:IsA("ScrollingFrame") then
-        if not strong or not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
-        card=obj
-    end
-    local p=card
-    while p and p~=root and p.Parent and not p:IsA("ScrollingFrame") do
-        if p.Parent:FindFirstChildOfClass("UIGridLayout") or p.Parent:IsA("ScrollingFrame") then
-            card=p
-            inList=true
-            break
-        end
-        if p:IsA("GuiButton") then card=p break end
-        p=p.Parent
-    end
-    local count=tonumber(amount)
-    for _,child in ipairs(card:GetChildren()) do
-        if visible(child) then
-            local key=child.Name:lower()
-            if key=="locked" or key=="unowned" or key=="notowned" then return end
-            if index==5 then
-                local num=quantity(textOf(child),key=="count" or key=="quantity" or key=="amount")
-                if num then count=count and math.min(num,count) or num end
-            end
-        end
-    end
-    if not strong and not inList and not card:IsA("GuiButton") and not card:IsA("ImageButton") then return end
-    if index==5 and not count then
-        for _,key in ipairs({"Count","Quantity","Amount"}) do
-            local label=card:FindFirstChild(key,true)
-            if label and inside(label,card) then count=quantity(textOf(label),true) end
-            if count then break end
-        end
-        if not count then return end
-    end
-    return index,count==nil or count>0
-end
--- Lượt đọc thứ hai chỉ trong cửa sổ túi. Trò chơi có thể giữ tên
--- Template/Preview trên thẻ đã điền dữ liệu. Ghép theo nhánh chung
--- nhỏ nhất của loại đồ và tên, không ghép chữ giữa hai thẻ.
-local cardKinds={kiem=2,sword=2,swords=2,phukien=3,accessory=3,accessories=3,
-    sung=4,gun=4,guns=4,vatlieu=5,nguyenlieu=5,material=5,materials=5}
-local function readTypedCards(root,found,lines)
-    local nodes,typed,since=0,0,os.clock()
-    local function read(obj,depth)
-        if depth>40 or nodes>=8000 or not alive or not visible(obj) or obj:IsA("TextBox") then return end
-        nodes=nodes+1
-        if nodes%96==0 and os.clock()-since>.003 then
-            task.wait()
-            if not alive then return end
-            since=os.clock()
-        end
-        local key=obj.Name:lower()
-        if ignoreUI[key] and key~="template" and key~="preview" and key~="search" and key~="searchbar" then return end
-        local kids=obj:GetChildren()
-        local blocked=false
-        if obj~=root and not obj:IsA("ScrollingFrame") and #kids<=40 then
-            for _,child in ipairs(kids) do
-                local k=child.Name:lower()
-                if visible(child) and (k=="locked" or k=="unowned" or k=="notowned") then return {stop=true} end
-            end
-        end
-        local info
-        local function add(kind,id,count,word,origin)
-            info=info or {words={}}
-            if kind then
-                if info.kind and info.kind~=kind then info.mixed=true end
-                info.kind=kind
-            end
-            if id then
-                if info.id and info.id~=id then info.mixed=true end
-                info.id,info.origin=id,origin
-            end
-            if count then info.amount=math.min(info.amount or count,count) end
-            if word and #info.words<5 then info.words[#info.words+1]={word,origin} end
-        end
-        local text=textOf(obj)
-        if text~="" then
-            local kind=cardKinds[keyOf(text)]
-            local id,count=nameIndex(text)
-            if not id and obj.Text then id,count=nameIndex(obj.Text) end
-            if not kind and obj.Text then kind=cardKinds[keyOf(obj.Text)] end
-            local amount=count or quantity(text,key=="count" or key=="quantity" or key=="amount")
-            if kind then typed=typed+1 end
-            local fragment
-            if not kind and not id and not amount and #text<=48 then fragment=text end
-            add(kind,id,amount,fragment,obj)
-        end
-        for _,child in ipairs(kids) do
-            if nodes>=8000 or not alive then break end
-            local k=child.Name:lower()
-            if visible(child) and (k=="locked" or k=="unowned" or k=="notowned") then blocked=true end
-            local part=read(child,depth+1)
-            if part then
-                if part.stop then blocked=true
-                else
-                    add(part.kind,part.id,part.amount,nil,part.origin)
-                    for _,pair in ipairs(part.words) do add(nil,nil,nil,pair[1],pair[2]) end
-                end
-            end
-        end
-        if not info then return end
-        if blocked or info.mixed or obj==root or obj:IsA("ScrollingFrame") then return {stop=true} end
-        if not info.kind then return info end
-        if not info.id and #info.words>=2 and #info.words<=4 then
-            table.sort(info.words,function(a,b)
-                local x,y=a[2].AbsolutePosition,b[2].AbsolutePosition
-                if x and y and x.Y~=y.Y then return x.Y<y.Y end
-                if x and y and x.X~=y.X then return x.X<y.X end
-                return (a[2].LayoutOrder or 0)<(b[2].LayoutOrder or 0)
-            end)
-            local phrases={}
-            for _,word in ipairs(info.words) do phrases[#phrases+1]=word[1] end
-            info.id=nameIndex(table.concat(phrases," "))
-            info.origin=info.words[1][2]
-        end
-        if not info.id then return info end
-        if info.id~=info.kind then return {stop=true} end
-        if info.id==5 and not info.amount then return info end
-        local value=info.amount==nil or info.amount>0
-        if found[info.id]~=nil and found[info.id]~=value then found[info.id]="?"
-        else found[info.id]=value end
-        if probe and #lines<5 then
-            lines[#lines+1]=(value and "+ " or "0 ")..probeNames[info.id].."  "..coords(info.origin)
-        end
-        return {stop=true}
-    end
-    read(root,0)
-    return typed
-end
-local function inspectBag()
-    probeText="Chưa xác định được vùng túi"
-    local lines,skipped={},0
-    local skippedTypes={}
-    local function skippedBranch(key)
-        skipped=skipped+1
-        skippedTypes[key]=(skippedTypes[key] or 0)+1
-    end
-    local pg=LocalPlayer:FindFirstChild("PlayerGui")
-    local main=pg and pg:FindFirstChild("Main")
-    local root,reason,strong
-    if pg then root,reason,strong=findOpenBag(pg,main) end
-    session.bagLabels,session.bagHits,session.bagScope=nil,0,nil
-    if not root then
-        bagPrevious={}
-        session.lastBagRoot=nil
-        bagStatus=reason or "Túi: chờ giao diện game"
-        probeText=bagStatus
-        return
-    end
-    if session.lastBagRoot~=root then bagPrevious={} end
-    session.lastBagRoot=root
-    local n,found,hits,labels=0,{},0,0
-    local since=os.clock()
-    local function visit(obj,inList,depth,joined)
-        if depth>36 or n>=6000 or not alive then return end
-        n=n+1
-        if n%96==0 and os.clock()-since>.003 then
-            task.wait()
-            if not alive then return end
-            since=os.clock()
-        end
-        if not visible(obj) or obj:IsA("TextBox") then return end
-        local key=obj.Name:lower()
-        if ignoreUI[key] and key~="template" then skippedBranch(key) return end
-        local kids=obj:GetChildren()
-        local kind,hasIcon=false,obj:IsA("ImageButton") or obj:IsA("ImageLabel")
-        local blocked=false
-        local first,second
-        if #kids>0 and #kids<=40 and not obj:IsA("ScrollingFrame") and obj~=root then
-            for _,child in ipairs(kids) do
-                if visible(child) then
-                    local name=child.Name:lower()
-                    if name=="locked" or name=="notowned" or name=="unowned" then blocked=true end
-                    if child:IsA("ImageLabel") or child:IsA("ImageButton") then hasIcon=true end
-                    if child:IsA("TextLabel") and not ignoreUI[name] then
-                        local value=textOf(child)
-                        if categories[keyOf(value)] then kind=true
-                        elseif #value>0 and #value<=60 and not quantity(value,true) then
-                            if not first then first=child elseif second==nil then second=child else second=false end
-                        end
+
+    -- Tìm vùng nhỏ nhất chứa tiêu đề và đủ 6 tên. Không lấy nhãn ở bảng khác.
+    local function region(menu)
+        local parent=menu.heading
+        while parent do
+            local rows,states,totals={},{},{}
+            local count=0
+            for _,entry in ipairs(menu.entries) do
+                if contains(parent,entry.node) then
+                    if entry.boundary or (entry.section and entry.node~=menu.heading) then
+                        return nil,"mixed-sections"
+                    end
+                    if entry.id then
+                        if rows[entry.id] then return nil,"duplicate-item" end
+                        rows[entry.id]=entry
+                        count=count+1
+                    elseif entry.state then
+                        states[#states+1]=entry
+                    elseif entry.total then
+                        totals[#totals+1]=entry.total
                     end
                 end
             end
+            if count==6 then return {root=parent,rows=rows,states=states,totals=totals} end
+            if parent==menu.screen then break end
+            parent=parent.Parent
         end
-        if blocked and (kind or obj:IsA("GuiButton") or obj:IsA("ImageLabel")) then return end
-        -- Chỉ nhận thẻ mẫu đang hiển thị nếu có cả loại đồ và hình minh họa.
-        if key=="template" and not (strong and kind and hasIcon) then skippedBranch(key) return end
-        local combine
-        if first and second and (kind or hasIcon) then
-            if (first.LayoutOrder or 0)>(second.LayoutOrder or 0) then first,second=second,first end
-            combine=textOf(first).." "..textOf(second)
-            if not nameIndex(combine) then combine=textOf(second).." "..textOf(first) end
-        end
-        inList=inList or obj:IsA("ScrollingFrame")
-        local text=textOf(obj)
-        if text~="" then labels=labels+1 end
-        local idx,owned=matchCard(obj,root,inList,strong,text,joined)
-        if probe and text~="" and #lines<8 then
-            local item=idx and probeNames[idx] or probeName(obj,text)
-            local mark=owned==true and "+" or owned==false and "0" or "-"
-            lines[#lines+1]=string.format("%d %s %s  %s",#lines+1,mark,item,coords(obj))
-        end
-        if idx then
-            if found[idx]~=nil and found[idx]~=owned then found[idx]="?"
-            else found[idx]=owned end
-        end
-        for _,child in ipairs(kids) do
-            if n>=6000 or not alive then break end
-            visit(child,inList,depth+1,child==first and combine or nil)
-        end
+        return nil,"missing-item"
     end
-    visit(root,false,0)
-    local cardLines,typed={},0
-    if skipped>0 or not strong or next(found)==nil or probe then
-        typed=readTypedCards(root,found,cardLines)
-    end
-    if not alive or not inside(root,pg) then
-        bagPrevious={}
-        bagStatus="Túi: đã đóng"
-        return
-    end
-    for i=1,5 do
-        local value=found[i]
-        if value~=nil then
-            if value==true then hits=hits+1 end
-            -- Ngừng dùng kết quả cũ ngay khi thấy số 0 hoặc hai thẻ mâu thuẫn.
-            if value~=true then seenInBag[i]=nil end
-            if value==bagPrevious[i] or value~=true then
-                bagCurrent[i]=value
-                if value==true then seenInBag[i]=os.clock() end
+
+    -- Tên và trạng thái có thể là hai TextLabel cùng thẻ. Không ghép theo thứ tự
+    -- GetDescendants hoặc tọa độ, kể cả khi menu bị ẩn và kích thước bằng 0.
+    local function cardState(area,row)
+        local parent,value=row.node,row.state
+        while parent do
+            for _,other in ipairs(area.rows) do
+                if other~=row and contains(parent,other.node) then return value end
             end
-        end
-    end
-    bagPrevious=found
-    session.bagLabels,session.bagHits,session.bagScope=labels,hits,strong and "panel" or "list"
-    bagStatus=(strong and "Túi" or "Danh sách")..": "..labels.." nhãn · "..hits.." khớp"..(n>=6000 and "+" or "")
-    if probe then
-        local where=(strong and "Khung" or "Danh sách").." @ "..coords(root).." (%)"
-        local stats=labels.." nhãn · "..hits.." khớp · "..typed.." thẻ"
-        if hits==0 and skipped>0 then
-            local top,count="",0
-            for key,num in pairs(skippedTypes) do if num>count then top,count=key,num end end
-            cardLines[1]="Lọc: "..top.." ×"..count
-        end
-        for _,line in ipairs(lines) do
-            if #cardLines<8 then cardLines[#cardLines+1]=line end
-        end
-        probeText=where.."\n"..stats.."\n"..table.concat(cardLines,"\n")
-    end
-    if hits==0 then previousRoot=nil end
-end
--- Những thư mục này có thể nằm trong Data hoặc lồng bên trong Inventory.
-local folders={"Inventory","Items","Backpack","Materials","Weapons","Accessories",
-    "Swords","Guns","Melee","FightingStyles","Fighting Styles","Quests",
-    "QuestProgress","Progress","Unlocks","OwnedItems"}
-local function dataRoots()
-    local roots={LocalPlayer}
-    local function add(obj)
-        if obj and #roots<32 then roots[#roots+1]=obj end
-    end
-    add(LocalPlayer:FindFirstChild("Data"))
-    add(LocalPlayer.Character)
-    local i=1
-    while i<=#roots and #roots<32 do
-        local node=roots[i]
-        if not node:IsA("ValueBase") and not node:IsA("Tool") then
-            for _,key in ipairs(folders) do add(node:FindFirstChild(key)) end
-        end
-        i=i+1
-    end
-    return roots
-end
-local wornKeys={Melee=1,FightingStyle=1,EquippedMelee=1,Sword=2,
-    EquippedSword=2,Accessory=3,EquippedAccessory=3,Gun=4,EquippedGun=4}
-local function equipped()
-    local worn={}
-    local data=LocalPlayer:FindFirstChild("Data")
-    if data then
-        for key,index in pairs(wornKeys) do
-            local obj=data:FindFirstChild(key)
-            local v=obj and obj:IsA("ValueBase") and obj.Value or data:GetAttribute(key)
-            if type(v)=="string" and bagNames[normalized(v)]==index then worn[index]=true end
-        end
-    end
-    return worn
-end
-local function mapStatus()
-    if not mapHidden then return "Map đang hiện" end
-    local near=radius==0 and "tắt" or tostring(session.nearby or "?")
-    local seconds=session.scanSeconds or (os.clock()-(session.scanStarted or os.clock()))
-    local extra=string.format(session.scanning and "quét %.0fs" or "xong %.1fs",seconds)
-    if (session.nearErrors or 0)>0 then extra=session.nearErrors.." lỗi" end
-    return "Ẩn gần: "..near.." · "..extra
-end
-local lastSeen,stableGear={},{}
-local function progressCount()
-    requestInventory()
-    bagCurrent={}
-    if not pcall(inspectBag) then
-        bagCurrent,bagPrevious={},{}
-        bagStatus="Túi: lỗi khi đọc thẻ"
-    end
-    local roots=dataRoots()
-    local worn=equipped()
-    local parsed,localData=pcall(localItems)
-    if not parsed then localData={} end
-    local results,yes,unknown,stale={},0,0,0
-    local now=os.clock()
-    for i,keys in ipairs(targets) do
-        local positive,negative,source=worn[i]==true,false," [Đeo]"
-        for _,root in ipairs(roots) do
-            for _,key in ipairs(keys) do
-                local found=check(root,key,i==6)
-                if found==true then
-                    positive=true
-                    source=root==LocalPlayer.Character and " [Đeo]" or root.Name=="Backpack" and " [Ba lô]" or " [Dữ liệu]"
-                elseif found==false then negative=true
-                elseif found=="?" then positive,negative=true,true end
-            end
-        end
-        if localData[i]==true then positive,source=true," [Dữ liệu]"
-        elseif localData[i]==false then negative=true
-        elseif localData[i]=="?" then positive,negative=true,true end
-        local liveGear=positive
-        if now-invAt<40 then
-            if inventory[i]==true then positive,source=true," [Kho]"
-            elseif inventory[i]==false then negative=true
-            elseif inventory[i]=="?" then negative,positive=true,true end
-        end
-        if bagCurrent[i]==true then
-            if not positive then positive,source=true," [Túi]" end
-        elseif bagCurrent[i]==false then negative=true
-        elseif bagCurrent[i]=="?" then positive,negative=true,true end
-        if negative then
-            seenInBag[i],lastSeen[i],stableGear[i]=nil,nil,nil
-        elseif i<=4 then
-            -- Trang bị lâu dài đã thấy hai lần trong cùng phiên người chơi.
-            -- Không dùng lịch sử để kết luận vật liệu hay trạng thái kéo cần.
-            if liveGear or bagCurrent[i]==true then
-                if stableGear[i] or bagCurrent[i] then lastSeen[i]=now end
-                stableGear[i]=true
-            else
-                stableGear[i]=nil
-                if not positive and lastSeen[i] then
-                    positive,source=true," [Đã thấy]"
-                    if now-lastSeen[i]>30 then stale=stale+1 end
+            for _,entry in ipairs(area.states) do
+                if contains(parent,entry.node) then
+                    if value and value~=entry.state then return nil end
+                    value=entry.state
                 end
             end
-        elseif i==5 and not positive and seenInBag[i] and now-seenInBag[i]<30 then
-            positive,source=true," [Túi]"
+            if parent==area.root then break end
+            parent=parent.Parent
         end
-        local state="?"
-        if positive and not negative then state="OK" yes=yes+1
-        elseif negative and not positive then state="NO"
-        else unknown=unknown+1 end
-        local note=state=="OK" and source or (positive and negative and " [lệch]" or "")
-        results[i]=state.."  "..keys[1]..note
+        return value
     end
-    session.inventoryStatus=invStatus
-    results[7]=invStatus=="Kho: nil · mở Túi Đồ" and session.bagLabels and "Kho: nil · dùng thẻ đồ" or invStatus
-    results[8]=bagStatus
-    results[9]=mapStatus()
-    session.bagStatus,session.stale=bagStatus,stale
-    return yes,unknown,table.concat(results,"\n"),stale
+    local function readCards(menu,positive)
+        local area,reason=region(menu)
+        if not area then return nil,reason end
+        local count=0
+        for i=1,6 do
+            local state=cardState(area,area.rows[i])
+            if state==positive then count=count+1
+            elseif state~="locked" then return nil,"unknown-state-"..i end
+        end
+        for _,total in ipairs(area.totals) do
+            if total~=count then return nil,"total-mismatch" end
+        end
+        return count,"ok"
+    end
+    local function readRealKid(menu)
+        -- ACCOUNT PROGRESS: READY GodHuman / LOCKED GodHuman.
+        return readCards(menu,"ready")
+    end
+    local function readLucious(menu)
+        -- Roadmap: DONE / LOCKED. Không tính Sea 2, Sea 3 hay màu của Milestones.
+        return readCards(menu,"done")
+    end
+
+    -- Mỗi lượt đọc tạo danh sách mới để nhận menu tải chậm, bị hủy hoặc đổi hub.
+    -- Không quét Workspace hay giữ tham chiếu tới hàng nghìn đối tượng giữa 2 lượt.
+    local superseded=setmetatable({},{__mode="k"})
+    local function discover()
+        local roots,visited,screens,menus={},{},{},{}
+        local function add(root)
+            if root and not roots[root] then roots[root]=true end
+        end
+        add(gui.Parent)
+        add(LocalPlayer:FindFirstChildOfClass("PlayerGui"))
+        pcall(function() add(game:GetService("CoreGui")) end)
+        pcall(function() if type(gethui)=="function" then add(gethui()) end end)
+
+        local function indexNode(node,branch)
+            local cls=node.ClassName
+            if cls~="TextLabel" and cls~="TextButton" then return end
+            if visited[node] then return end
+            local entry=classify(node)
+            if not entry then return end
+            visited[node]=true
+            local screen=node:FindFirstAncestorOfClass("ScreenGui") or branch
+            if screen==gui then return end
+            local entries=screens[screen]
+            if not entries then entries={} screens[screen]=entries end
+            entry.node=node
+            entries[#entries+1]=entry
+        end
+        local function collect(branch)
+            if branch==gui or roots[branch] or branch.Name=="RobloxGui" then return end
+            indexNode(branch,branch)
+            for _,node in ipairs(branch:GetDescendants()) do indexNode(node,branch) end
+        end
+        for root in pairs(roots) do
+            local ok,children=pcall(function() return root:GetChildren() end)
+            if ok then
+                for _,branch in ipairs(children) do pcall(collect,branch) end
+            end
+        end
+        for screen,entries in pairs(screens) do
+            local found={}
+            for _,entry in ipairs(entries) do
+                if entry.brand then found[entry.brand]=true end
+            end
+            for _,entry in ipairs(entries) do
+                if entry.section and found[entry.section] then
+                    menus[#menus+1]={kind=entry.section,heading=entry.node,screen=screen,
+                        entries=entries,visible=shown(entry.node)}
+                end
+            end
+        end
+        -- Khi đổi hub mà bảng cũ vẫn còn ẩn, không dùng lại bảng đó nếu
+        -- bảng mới biến mất. Chỉ nhận lại bảng cũ sau khi thấy nó hiện lên.
+        local active
+        for _,menu in ipairs(menus) do
+            if menu.visible then
+                if active then return nil,"ambiguous" end
+                active=menu
+            end
+        end
+        if active then
+            for _,menu in ipairs(menus) do
+                superseded[menu.heading]=menu~=active or nil
+            end
+            return active
+        end
+        for _,menu in ipairs(menus) do
+            if not superseded[menu.heading] then
+                if active then return nil,"ambiguous" end
+                active=menu
+            end
+        end
+        return active,#menus==0 and "no-menu" or "ambiguous"
+    end
+    pollKaitun=function()
+        local menu,reason=discover()
+        if not menu then return nil,nil,nil,reason end
+        local reader=menu.kind=="RealKid" and readRealKid or readLucious
+        local count,status=reader(menu)
+        return count,menu.kind,menu.heading,status
+    end
 end
+
 local infoVisible=cfg("SHOW_INFO",true)~=false
 local function button(x,width)
     local btn=Instance.new("TextButton")
@@ -1422,22 +821,21 @@ local function button(x,width)
 end
 local info=button(-65,59)
 local map=button(-160,90)
-local list=button(-261,96)
-list.Text="6 mục · "..session.version
-local inspect=button(-336,70)
-inspect.Text="Soi túi"
-local detail=Instance.new("TextLabel")
-detail.Size=UDim2.new(0,270,0,180)
-detail.Position=UDim2.new(1,-276,0,40)
-detail.Font=Enum.Font.Code
-detail.TextSize=13
-detail.TextColor3=rgb(223,242,255)
-detail.BackgroundColor3=rgb(12,23,38)
-detail.Text="Đang đọc…"
-detail.ZIndex=1010
-detail.Visible=false
-detail.Parent=gui
-round(detail,.08)
+local versionLabel=Instance.new("TextLabel")
+versionLabel.Name="Version"
+versionLabel.Size=UDim2.new(0,48,0,28)
+versionLabel.Position=UDim2.new(1,-213,0,7)
+versionLabel.BackgroundColor3=rgb(17,32,51)
+versionLabel.BackgroundTransparency=.2
+versionLabel.BorderSizePixel=0
+versionLabel.Font=Enum.Font.GothamBold
+versionLabel.TextColor3=rgb(185,211,234)
+versionLabel.TextSize=12
+versionLabel.Text=session.version
+versionLabel.Active=false
+versionLabel.ZIndex=1010
+versionLabel.Parent=gui
+round(versionLabel,.25)
 updateMapLabel=function()
     session.hiddenCount=hiddenCount
     map.Text=mapHidden and ("Hiện map "..hiddenCount) or "Ẩn map"
@@ -1473,18 +871,6 @@ session.setMapHidden=function(on)
 end
 listen(info.Activated,function() session.setInfo(not infoVisible) end)
 listen(map.Activated,function() session.setMapHidden(not mapHidden) end)
-listen(list.Activated,function()
-    detail.Visible=probe or not detail.Visible
-    probe=false
-    inspect.Text="Soi túi"
-    detail.Text=session.details or "Đang đọc…"
-end)
-listen(inspect.Activated,function()
-    probe=not probe
-    inspect.Text=probe and "Trở lại" or "Soi túi"
-    detail.Visible=true
-    detail.Text=probe and "Đang kiểm tra nhãn…" or session.details or "Đang đọc…"
-end)
 refresh()
 local function readStat(key)
     local custom = cfg("READ_STAT", nil)
@@ -1504,53 +890,67 @@ local function stat(key)
     if n and n >= 0 and n < math.huge and n % 1 == 0 then return string.format("%.0f", n) end
     return "--"
 end
-local confirmedLevel,confirmedAt=nil,0
-local function updateStats()
-    local level = stat("Level")
-    if nameLine then
-        local text = "Name: " .. LocalPlayer.Name
-
-        if alive then write(nameLine,text) end
-    end
-    local success,count,unknown,summary,stale=pcall(progressCount)
+-- Vòng cập nhật tiền/cấp chạy riêng, không được tính là lượt xác nhận Kaitun.
+local previousSample
+local function resetSample(reason)
+    previousSample=nil
+    session.eligible=false
+    session.progress=nil
+    session.unknown=6
+    session.kaitun=nil
+    session.readStatus=reason
+end
+resetSample("waiting")
+local function updateStats(poll)
+    local level=stat("Level")
+    local playerName=LocalPlayer.Name
     if not alive then return end
-    if not success then
-        count,unknown,summary,stale=0,6,"Lỗi khi đọc dữ liệu\n"..invStatus.."\n"..bagStatus.."\n"..mapStatus(),0
-    end
+    if nameLine then write(nameLine,"Name: "..playerName) end
+    if valueLine then write(levelLine,"LV "..level) end
     local now=os.clock()
-    local potential=count==6 and unknown==0 and stale==0 and (tonumber(level) or 0)>=2800
-    session.eligible=potential and confirmedLevel==level and now-confirmedAt<=6
-    confirmedLevel,confirmedAt=potential and level or nil,now
-    local reason
-    if session.eligible then reason="Đủ 6 mục · đã đối chiếu"
-    elseif potential then reason="Đủ 6 mục · chờ lần 2"
-    elseif stale>0 then reason="Cần xem lại "..stale.." mục đã cất"
-    elseif unknown>0 then reason="Có "..count.." · chưa rõ "..unknown.." · thiếu "..(6-count-unknown)
-    elseif count==6 then reason="Đã có 6 · kiểm tra LV"
-    else reason="Có "..count.." · thiếu "..(6-count) end
-    summary=summary.."\n"..reason
-    local displayed=probe and probeText or summary
-    if detail.Text~=displayed then detail.Text=displayed end
-    session.details=summary
-    session.probeText=probe and probeText or nil
-    session.unknown=unknown
-    session.progress=count
-    if valueLine then
-        local beli, frag = stat("Beli"), stat("Fragments")
+    if previousSample and (previousSample.level~=level or previousSample.player~=LocalPlayer
+        or previousSample.name~=playerName or not previousSample.heading.Parent
+        or now-previousSample.time>8) then
+        resetSample("changed")
+    end
+    if poll then
+        local ok,count,kind,heading,status=pcall(pollKaitun)
         if not alive then return end
-        write(levelLine,"LV " .. level)
-        write(valueLine,"BELI  " .. beli)
-        write(fragLine,"F  " .. frag)
-        local lv = tonumber(level)
-        local qualified = session.eligible
-        local accent = qualified and rgb(93,248,183)
-            or (unknown==0 and lv) and rgb(255,202,112) or rgb(177,197,225)
-        rail.BackgroundColor3 = accent
-        readyLine.TextColor3 = accent
-        readyLine.BackgroundColor3 = qualified and rgb(9,71,59)
-            or (unknown==0 and lv) and rgb(75,48,23) or rgb(34,49,72)
-        local pending=count==6 and not qualified and (stale>0 or potential)
-        write(readyLine,pending and "CHỜ" or unknown==0 and (count .. "/6") or (count .. "+?"))
+        if not ok then
+            resetSample("read-error")
+        else
+            local last=previousSample
+            resetSample(status)
+            session.kaitun=kind
+            if count~=nil then
+                session.progress=count
+                session.unknown=0
+                if count==6 and (tonumber(level) or 0)>=2800 and playerName~=""
+                    and Players.LocalPlayer==LocalPlayer then
+                    session.eligible=last~=nil and last.kind==kind and last.heading==heading
+                        and now-last.time>=4.9 and now-last.time<=8
+                    previousSample={time=now,kind=kind,heading=heading,player=LocalPlayer,
+                        name=playerName,level=level}
+                end
+            end
+        end
+    end
+    if valueLine then
+        local count,qualified=session.progress,session.eligible
+        local accent=qualified and rgb(93,248,183)
+            or (count~=nil and tonumber(level)) and rgb(255,202,112) or rgb(177,197,225)
+        rail.BackgroundColor3=accent
+        readyLine.TextColor3=accent
+        readyLine.BackgroundColor3=qualified and rgb(9,71,59)
+            or (count~=nil and tonumber(level)) and rgb(75,48,23) or rgb(34,49,72)
+        local pending=previousSample and not qualified
+        write(readyLine,pending and "CHỜ" or count~=nil and (count.."/6") or "?")
+        if not poll then
+            local beli,frag=stat("Beli"),stat("Fragments")
+            if not alive then return end
+            write(valueLine,"BELI  "..beli)
+            write(fragLine,"F  "..frag)
+        end
     end
 end
 
@@ -1579,12 +979,19 @@ task.spawn(function()
         updateMapLabel()
         applyLimit()
         if pingLabel then updatePing() end
-        updateStats()
+        updateStats(false)
         task.wait(2)
     end
     if alive then stop(false) end
 end)
 
+-- Không dùng trạng thái từ lần chạy trước hoặc đọc bù lúc menu chưa sẵn sàng.
+task.spawn(function()
+    while alive and gui.Parent do
+        updateStats(true)
+        task.wait(5)
+    end
+end)
 task.spawn(refreshExtras)
 
 if SHOW_FPS or FPS_LIMIT > 0 then
