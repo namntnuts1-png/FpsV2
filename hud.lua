@@ -1,4 +1,4 @@
--- InfoHUD 1.4.5 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.4.6 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng. 6 mục mở chi tiết.
 -- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=false để bắt đầu với map hiện. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
 -- READ_INVENTORY=false nếu muốn tắt bước hỏi kho của người chơi hiện tại.
@@ -53,7 +53,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.4.5"}, {}
+local session, connections = {version="1.4.6"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -823,7 +823,7 @@ local function requestInventory()
         nextRead=os.clock()+delay
     end)
 end
--- Chỉ xét giao diện kho của chính game trong PlayerGui.Main.
+-- Xác nhận đúng cửa sổ trước khi đọc nhãn vật phẩm.
 -- Không tìm chữ trên toàn màn hình, bảng nhiệm vụ hay menu ngoài.
 local bagStatus="Túi: đang tìm cửa sổ"
 local bagCurrent,bagPrevious={},{}
@@ -854,53 +854,77 @@ local function textOf(o)
 end
 -- Nhận diện bảng Túi Đồ kể cả khi nằm ngoài Main. Chỉ đọc tên món bên
 -- trong một bảng đã xác định. Không lấy danh sách từ HUD hay cửa hàng.
-local previousRoot,previousTitle,previousMarker
-local titleNames={["túi đồ"]=true,["túi vật phẩm"]=true,["inventory"]=true,["item inventory"]=true}
+-- Chỉ đối chiếu toàn bộ tên, kể cả khi Roblox tách chữ, chèn ký tự
+-- không in được, hoặc dùng một tên tiếng Anh và một bản dịch khác nhau.
+local baseLetters={}
+if utf8 and utf8.codes then
+    for letter,chars in pairs({a="áàảãạâấầẩẫậăắằẳẵặ",e="éèẻẽẹêếềểễệ",
+        i="íìỉĩị",o="óòỏõọôốồổỗộơớờởỡợ",u="úùủũụưứừửữự",y="ýỳỷỹỵ",d="đ"}) do
+        for _,code in utf8.codes(chars) do baseLetters[utf8.char(code)]=letter end
+    end
+end
+local function keyOf(text)
+    local s=normalized(text):gsub("[\204\205][\128-\191]",""):gsub("[\194-\244][\128-\191]+",baseLetters)
+    s=s:gsub("\226\128[\128-\143]",""):gsub("\226\128\175",""):gsub("\239\187\191","")
+    return (s:gsub("[%s_%-]",""))
+end
+local itemKeys={valkyriehelmet=3}
+for alias,i in pairs(bagNames) do itemKeys[keyOf(alias)]=i end
+local categories={phukien=true,accessory=true,accessories=true,kiem=true,sword=true,
+    swords=true,sung=true,gun=true,guns=true,vatlieu=true,nguyenlieu=true,
+    material=true,materials=true,vo=true,melee=true,fightingstyle=true}
+local function categoryTab(text)
+    local key=keyOf(text)
+    local group=key:match("^(.-)%(%d+%)$")
+    return group and (categories[group] or group=="tatca" or group=="all")
+end
+local function nameIndex(text)
+    if not text or text=="" or #text>256 then return end
+    text=text:gsub("×","x")
+    local value,amount=text:match("^(.-)%s+[xX]%s*(%d+)$")
+    if not value then value,amount=text:match("^(.-)%s*%((%d+)%)$") end
+    local key=keyOf(value or text)
+    local index=itemKeys[key]
+    if not index then
+        local kind,rest=(value or text):match("^([^:]+):%s*(.+)$")
+        if kind and categories[keyOf(kind)] then index=itemKeys[keyOf(rest)] end
+    end
+    return index,tonumber(amount)
+end
+local previousRoot,previousTitle,previousMarker,previousTab
 local function heading(obj)
-    local value=textOf(obj)
-    if titleNames[value] then return true end
-    return value:match("^túi đồ%s*%(%d+%)$") or value:match("^inventory%s*%(%d+%)$")
+    local t=keyOf(textOf(obj)):gsub("%(%d+%)$","")
+    return t=="tuido" or t=="tuivatpham" or t=="inventory" or t=="iteminventory"
 end
 local function marker(obj)
     if obj:IsA("TextBox") then
-        local t=normalized(obj.PlaceholderText or "")
-        return t:find("tìm kiếm",1,true) or t:find("search",1,true)
+        local t=keyOf(obj.PlaceholderText or "")
+        return t:find("timkiem",1,true) or t:find("search",1,true)
     end
-    local t=textOf(obj)
-    return t:match("^tất cả%s*%(%s*%d+%s*%)$") or t:match("^all%s*%(%s*%d+%s*%)$")
-        or t=="kho cất giữ" or t=="ba lô" or t=="backpack" or t=="item storage"
+    local t=keyOf(textOf(obj))
+    return t:match("^tatca%(%d+%)$") or t:match("^all%(%d+%)$")
+        or t=="khocatgiu" or t=="balo" or t=="backpack" or t=="itemstorage"
+        or t=="timkiem" or t=="search" or t:match("^tuychinh%(%d+%)$") or t=="builds"
 end
 local function findOpenBag(pg,main)
-    if previousRoot and inside(previousRoot,pg) then
-        if not previousTitle or (inside(previousTitle,previousRoot) and heading(previousTitle) and
-           (not previousMarker or (inside(previousMarker,previousRoot,true) and marker(previousMarker)))) then
-            return previousRoot
-        end
+    if previousRoot and previousTitle and previousTab and previousMarker
+        and inside(previousRoot,pg) and inside(previousTitle,previousRoot,true)
+        and inside(previousMarker,previousRoot,true) and inside(previousTab,previousRoot,true)
+        and heading(previousTitle) and marker(previousMarker) and categoryTab(textOf(previousTab)) then
+        return previousRoot,nil,true
     end
-    previousRoot,previousTitle,previousMarker=nil,nil,nil
-    if main and visible(main) then
-        for _,name in ipairs(bagRoots) do
-            local root=main:FindFirstChild(name)
-            if root and not root:IsA("GuiButton") and not root:IsA("TextLabel") and inside(root,main)
-                and (root:FindFirstChildWhichIsA("ScrollingFrame",true) or root:FindFirstChildWhichIsA("UIGridLayout",true)) then
-                previousRoot=root
-                return root
-            end
-        end
-    end
-    -- Duyệt theo chiều rộng để nút trong một bảng lớn không che những bảng cạnh nó.
+    previousRoot,previousTitle,previousMarker,previousTab=nil,nil,nil,nil
     local queue={pg}
-    local titles,markers,layouts,known={},{},{},{}
-    local pos=1
-    local function markParents(obj,registry)
+    local titles,markers,layouts,known,tabs,content={},{},{},{},{},{}
+    local function mark(obj,registry)
         local p=obj.Parent
-        for _=1,12 do
+        for _=1,16 do
             if not p or p==pg or p==main then break end
             registry[p]=obj
             p=p.Parent
         end
     end
-    local since=os.clock()
+    local pos,since=1,os.clock()
     while pos<=#queue and pos<=14000 do
         if pos%96==0 and os.clock()-since>.002 then
             task.wait()
@@ -909,16 +933,23 @@ local function findOpenBag(pg,main)
         end
         local obj=queue[pos]
         pos=pos+1
-        if visible(obj) and (not ignoreUI[obj.Name:lower()] or obj:IsA("TextBox") or obj.Name:lower()=="searchbar" or obj.Name:lower()=="search") then
+        local name=obj.Name:lower()
+        if visible(obj) and (not ignoreUI[name] or obj:IsA("TextBox") or name=="searchbar" or name=="search" or name=="template") then
             if obj:IsA("ScrollingFrame") or obj:IsA("UIGridLayout") then
-                markParents(obj,layouts)
+                mark(obj,layouts)
                 layouts[obj]=obj
-            elseif obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
-                if heading(obj) then titles[#titles+1]=obj end
-                if marker(obj) then markParents(obj,markers) end
+            end
+            if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+                local text=textOf(obj)
+                if #text<100 then
+                    if heading(obj) then titles[#titles+1]=obj end
+                    if marker(obj) then mark(obj,markers) end
+                    if categoryTab(text) then mark(obj,tabs) end
+                    if categories[keyOf(text)] then mark(obj,content) end
+                end
             elseif obj~=pg and obj~=main and not obj:IsA("GuiButton") then
-                for _,name in ipairs(bagRoots) do
-                    if obj.Name==name then known[#known+1]=obj break end
+                for _,key in ipairs(bagRoots) do
+                    if obj.Name==key then known[#known+1]=obj break end
                 end
             end
             for _,child in ipairs(obj:GetChildren()) do
@@ -927,48 +958,65 @@ local function findOpenBag(pg,main)
             end
         end
     end
+    -- Tiêu đề, ô tìm, thanh lọc và thẻ đồ có thể thuộc bốn nhánh khác nhau.
+    -- Không lấy ngay nút Túi Đồ bên trái hay hàng tab ở đầu cửa sổ.
+    local best,score,bestTitle,verified=nil,0,nil,false
+    local function consider(p,title,named)
+        if not p or p==pg or p==main or not inside(p,pg) then return end
+        local native=main and inside(p,main)
+        local strong=title and markers[p] and tabs[p] and content[p]
+        if p:IsA("ScreenGui") and not named and not strong then return end
+        if not strong and not (layouts[p] and (native or markers[p])) then return end
+        local quality=(strong and 100 or 0)+(content[p] and 24 or 0)+(tabs[p] and 8 or 0)
+            +(markers[p] and 4 or 0)+(title and 2 or 0)+(named and 1 or 0)+(native and 1 or 0)
+        if quality>score then
+            best,score,bestTitle,verified=p,quality,title,not not strong
+        end
+    end
     for _,title in ipairs(titles) do
         local p=title.Parent
-        for _=1,12 do
+        for _=1,16 do
             if not p or p==pg or p==main then break end
-            local native=main and inside(p,main)
-            local strong=markers[p] and (layouts[p] or native)
-            if (strong or (native and layouts[p])) and not p:IsA("ScreenGui") and inside(p,pg) then
-                previousRoot,previousTitle,previousMarker=p,title,markers[p]
-                return p
-            end
+            consider(p,title,false)
             p=p.Parent
         end
     end
-    for _,p in ipairs(known) do
-        if layouts[p] and inside(p,pg) and ((main and inside(p,main)) or markers[p]) then
-            previousRoot=p
-            return p
+    for _,p in ipairs(known) do consider(p,nil,true) end
+    if best then
+        if verified then
+            previousRoot,previousTitle,previousMarker,previousTab=best,bestTitle,markers[best],tabs[best]
         end
+        return best,nil,verified
     end
-    local reason=pos>14000 and "Túi: giao diện quá lớn"
+    return nil,pos>14000 and "Túi: giao diện quá lớn"
         or #titles>0 and "Túi: có tên, thiếu vùng đồ"
-        or #known>0 and "Túi: chưa có danh sách"
-        or "Túi: chưa thấy tiêu đề"
-    return nil,reason
+        or #known>0 and "Túi: chưa có danh sách" or "Túi: chưa thấy tiêu đề"
 end
 local function quantity(text,allowPlain)
+    text=text:gsub("×","x")
     local n=text:match("^x%s*(%d+)$") or text:match("^(%d+)%s*x$")
     if not n and allowPlain then n=text:match("^(%d+)$") end
     return tonumber(n)
 end
-local function matchCard(obj,root,inList)
-    local text=textOf(obj)
-    local value,amount=text:match("^(.-)%s+[xX]%s*(%d+)$")
-    if not value then value,amount=text:match("^(.-)%s*%((%d+)%)$") end
-    local index=bagNames[value or text]
+local function matchCard(obj,root,inList,strong,text,split)
+    local index,amount=nameIndex(text)
     local card=obj.Parent
-    if not index and inList and (obj:IsA("Frame") or obj:IsA("ImageButton")) then
-        -- Chỉ xét tên thẻ bên trong danh sách vật phẩm.
-        index=bagNames[normalized(obj.Name)]
+    if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+        if not index and obj.Text and obj.Text~="" then index,amount=nameIndex(obj.Text) end
+        if not index and split then index,amount=nameIndex(split) end
+    elseif (inList or strong) and (obj:IsA("Frame") or obj:IsA("ImageButton") or obj:IsA("ImageLabel")) then
+        index=nameIndex(obj.Name)
+        if not index then
+            local data=obj:GetAttribute("ItemName")
+            if type(data)=="string" then index=nameIndex(data) end
+        end
         card=obj
     end
-    if not index or not card or card==root or card:IsA("ScrollingFrame") then return end
+    if not index or not card then return end
+    if card==root or card:IsA("ScrollingFrame") then
+        if not strong or not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
+        card=obj
+    end
     local p=card
     while p and p~=root and p.Parent and not p:IsA("ScrollingFrame") do
         if p.Parent:FindFirstChildOfClass("UIGridLayout") or p.Parent:IsA("ScrollingFrame") then
@@ -990,7 +1038,7 @@ local function matchCard(obj,root,inList)
             end
         end
     end
-    if not inList and not card:IsA("GuiButton") and not card:IsA("ImageButton") then return end
+    if not strong and not inList and not card:IsA("GuiButton") and not card:IsA("ImageButton") then return end
     if index==5 and not count then
         for _,key in ipairs({"Count","Quantity","Amount"}) do
             local label=card:FindFirstChild(key,true)
@@ -1004,27 +1052,78 @@ end
 local function inspectBag()
     local pg=LocalPlayer:FindFirstChild("PlayerGui")
     local main=pg and pg:FindFirstChild("Main")
-    local root,reason
-    if pg then root,reason=findOpenBag(pg,main) end
+    local root,reason,strong
+    if pg then root,reason,strong=findOpenBag(pg,main) end
+    session.bagLabels,session.bagHits,session.bagScope=nil,0,nil
     if not root then
         bagPrevious={}
+        session.lastBagRoot=nil
         bagStatus=reason or "Túi: chờ giao diện game"
         return
     end
-    local n,found,hits=0,{},0
-    local function visit(obj,inList,depth)
-        if depth>30 or n>=4200 then return end
+    if session.lastBagRoot~=root then bagPrevious={} end
+    session.lastBagRoot=root
+    local n,found,hits,labels=0,{},0,0
+    local since=os.clock()
+    local function visit(obj,inList,depth,joined)
+        if depth>36 or n>=6000 or not alive then return end
         n=n+1
-        if not visible(obj) or ignoreUI[obj.Name:lower()] or obj:IsA("TextBox") then return end
+        if n%96==0 and os.clock()-since>.003 then
+            task.wait()
+            if not alive then return end
+            since=os.clock()
+        end
+        if not visible(obj) or obj:IsA("TextBox") then return end
+        local key=obj.Name:lower()
+        if ignoreUI[key] and key~="template" then return end
+        local kids=obj:GetChildren()
+        local kind,hasIcon=false,obj:IsA("ImageButton") or obj:IsA("ImageLabel")
+        local blocked=false
+        local first,second
+        if #kids>0 and #kids<=40 and not obj:IsA("ScrollingFrame") and obj~=root then
+            for _,child in ipairs(kids) do
+                if visible(child) then
+                    local name=child.Name:lower()
+                    if name=="locked" or name=="notowned" or name=="unowned" then blocked=true end
+                    if child:IsA("ImageLabel") or child:IsA("ImageButton") then hasIcon=true end
+                    if child:IsA("TextLabel") and not ignoreUI[name] then
+                        local value=textOf(child)
+                        if categories[keyOf(value)] then kind=true
+                        elseif #value>0 and #value<=60 and not quantity(value,true) then
+                            if not first then first=child elseif second==nil then second=child else second=false end
+                        end
+                    end
+                end
+            end
+        end
+        if blocked and (kind or obj:IsA("GuiButton") or obj:IsA("ImageLabel")) then return end
+        -- Chỉ nhận thẻ mẫu đang hiển thị nếu có cả loại đồ và hình minh họa.
+        if key=="template" and not (strong and kind and hasIcon) then return end
+        local combine
+        if first and second and (kind or hasIcon) then
+            if (first.LayoutOrder or 0)>(second.LayoutOrder or 0) then first,second=second,first end
+            combine=textOf(first).." "..textOf(second)
+            if not nameIndex(combine) then combine=textOf(second).." "..textOf(first) end
+        end
         inList=inList or obj:IsA("ScrollingFrame")
-        local idx,owned=matchCard(obj,root,inList)
+        local text=textOf(obj)
+        if text~="" then labels=labels+1 end
+        local idx,owned=matchCard(obj,root,inList,strong,text,joined)
         if idx then
             if found[idx]~=nil and found[idx]~=owned then found[idx]="?"
             else found[idx]=owned end
         end
-        for _,child in ipairs(obj:GetChildren()) do visit(child,inList,depth+1) end
+        for _,child in ipairs(kids) do
+            if n>=6000 or not alive then break end
+            visit(child,inList,depth+1,child==first and combine or nil)
+        end
     end
     visit(root,false,0)
+    if not alive or not inside(root,pg) then
+        bagPrevious={}
+        bagStatus="Túi: đã đóng"
+        return
+    end
     for i=1,5 do
         local value=found[i]
         if value~=nil then
@@ -1038,7 +1137,9 @@ local function inspectBag()
         end
     end
     bagPrevious=found
-    bagStatus="Túi: mở · "..hits.." mục khớp"..(n>=4200 and " · còn nữa" or "")
+    session.bagLabels,session.bagHits,session.bagScope=labels,hits,strong and "panel" or "list"
+    bagStatus=(strong and "Túi" or "Danh sách")..": "..labels.." nhãn · "..hits.." khớp"..(n>=6000 and "+" or "")
+    if hits==0 then previousRoot=nil end
 end
 -- Những thư mục này có thể nằm trong Data hoặc lồng bên trong Inventory.
 local folders={"Inventory","Items","Backpack","Materials","Weapons","Accessories",
@@ -1148,7 +1249,7 @@ local function progressCount()
         results[i]=state.."  "..keys[1]..note
     end
     session.inventoryStatus=invStatus
-    results[7]=invStatus
+    results[7]=invStatus=="Kho: nil · mở Túi Đồ" and session.bagLabels and "Kho: nil · dùng thẻ đồ" or invStatus
     results[8]=bagStatus
     results[9]=mapStatus()
     session.bagStatus,session.stale=bagStatus,stale
