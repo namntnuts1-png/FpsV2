@@ -1,6 +1,6 @@
--- InfoHUD 1.4.2 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
--- Ẩn tin ẩn thanh dưới. Ẩn map ẩn cảnh tĩnh. 6 mục mở chi tiết.
--- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=true để ẩn ngay. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
+-- InfoHUD 1.4.3 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng. 6 mục mở chi tiết.
+-- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=false để bắt đầu với map hiện. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
 -- READ_INVENTORY=false nếu muốn tắt bước hỏi kho của người chơi hiện tại.
 -- NEAR_RADIUS=140 (stud), đặt 0 để bỏ lượt kiểm tra bổ sung quanh nhân vật.
 -- Chỉ xác nhận đủ khi LV >= 2800 và đủ sáu bằng chứng. ? là chưa biết.
@@ -13,9 +13,13 @@
 -- Dừng HUD và các tác vụ của bản này bằng _G.UGAF_InfoHUD.stop().
 -- Dừng không khôi phục vật liệu/ánh sáng. Mở lại game để khôi phục.
 -- Khi cần AutoFarm đọc màn hình, hãy bật Hiện tin và đóng bảng chi tiết.
+local config={}
+if type(_G.CONFIG)=="table" then
+    for key,value in pairs(_G.CONFIG) do config[key]=value end
+end
 local function cfg(key, default)
-    if _G.CONFIG and _G.CONFIG[key] ~= nil then
-        return _G.CONFIG[key]
+    if config[key] ~= nil then
+        return config[key]
     end
     return default
 end
@@ -45,7 +49,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {}, {}
+local session, connections = {version="1.4.3"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -138,100 +142,156 @@ if FIX_LAG then
             terrain.WaterWaveSize     = 0
             terrain.WaterWaveSpeed    = 0
             terrain.WaterReflectance  = 0
-            terrain.WaterTransparency = 0
         end
     end)
 
 
 end
 
--- Chỉ thay đổi độ hiển thị cục bộ. Không xóa đối tượng, thay đổi va chạm hay địa hình.
-local mapHidden = cfg("HIDE_MAP", false) == true
-local hidden = setmetatable({}, {__mode="k"})
+-- Ẩn hình ảnh trên máy này. Không xóa vật thể, đổi va chạm hoặc xóa Terrain.
+local mapHidden = cfg("HIDE_MAP", true) == true
+local radius=math.min(250,math.max(0,tonumber(cfg("NEAR_RADIUS",140)) or 140))
 local effects = {ParticleEmitter=true, Trail=true, Beam=true, Smoke=true,
     Fire=true, Sparkles=true, PointLight=true, SpotLight=true, SurfaceLight=true}
-local skip = {Enemies=true, NPCs=true, Characters=true, Players=true, Boats=true,
-    SeaBeasts=true, Bosses=true, Monsters=true, Mobs=true}
-local hiddenCount=0
+local protected = {enemy=true,enemies=true,npc=true,npcs=true,characters=true,
+    players=true,boat=true,boats=true,seabeasts=true,bosses=true,monsters=true,
+    mobs=true,animals=true,summons=true,pets=true,seaevents=true}
+local sceneryRoots = {map=true,island=true,islands=true,world=true,
+    environment=true,buildings=true,trees=true,props=true,decorations=true,
+    ocean=true,sea=true,water=true,rocks=true,terrain=true,foliage=true,
+    effects=true,vfx=true,particles=true,_worldorigin=true}
+local hidden,hiddenCount={},0
 local updateMapLabel
-local function restore(obj, record)
-    if obj[record.key]==1 then obj[record.key]=record.old end
+local scanVersion=0
+local function restore(obj,record)
+    if obj[record.key]==record.target then obj[record.key]=record.old end
 end
 local function release(obj)
     local record=hidden[obj]
     if not record then return end
     hidden[obj]=nil
-    hiddenCount=math.max(0,hiddenCount-1)
+    hiddenCount=hiddenCount-1
     pcall(restore,obj,record)
 end
-releaseMap=function()
-    for obj in pairs(hidden) do release(obj) end
-    hiddenCount=0
-    if updateMapLabel then updateMapLabel() end
+releaseMap=function(version)
+    -- Lúc bấm Hiện map, chia nhỏ việc khôi phục để tránh khựng trên điện thoại.
+    -- Lúc nạp lại / dừng hẳn, phải hoàn tất trước khi phiên sau bắt đầu.
+    if version and hiddenCount>320 then
+        local pending={}
+        for obj in pairs(hidden) do pending[#pending+1]=obj end
+        for i,obj in ipairs(pending) do
+            if not alive or mapHidden or version~=scanVersion then return end
+            release(obj)
+            if i%320==0 then task.wait() end
+        end
+    else
+        for obj in pairs(hidden) do release(obj) end
+    end
+    if alive and updateMapLabel then updateMapLabel() end
 end
-local function mask(obj,key)
+local function mask(obj,key,target)
     local old=obj[key]
-    if type(old)~="number" or old>=1 then return false end
-    obj[key]=1
-    if obj[key]~=1 then return false end
-    hidden[obj]={key=key,old=old}
+    if old==target or type(old)~=type(target) then return false end
+    obj[key]=target
+    if obj[key]~=target then return false end
+    hidden[obj]={key=key,old=old,target=target}
     hiddenCount=hiddenCount+1
     return true
 end
-local function hide(obj)
+local function hide(obj,key,target)
     local record=hidden[obj]
     if record then
-        if obj[record.key]==1 then return end
-        -- Camera/streaming may overwrite the local mask. Preserve the newer
-        -- value on restore, and use local Transparency if the modifier changed.
-        local old=record.key
+        if obj[record.key]==record.target then return true end
+        -- Bản đồ đã tự đổi trạng thái. Ghi lại giá trị mới để khôi phục đúng.
         release(obj)
-        if obj.Transparency>=1 then return end
-        if old=="LocalTransparencyModifier" and mask(obj,"Transparency") then return end
     end
-    if obj.Transparency>=1 then return end
-    local ok,changed=pcall(mask,obj,"LocalTransparencyModifier")
-    if not ok or not changed then pcall(mask,obj,"Transparency") end
+    if key then return mask(obj,key,target) end
+    if obj.Transparency>=1 then return false end
+    -- Camera có thể tự ghi đè LocalTransparencyModifier ở sát người chơi.
+    local ok,changed=pcall(mask,obj,"Transparency",1)
+    if ok and changed then return true end
+    return mask(obj,"LocalTransparencyModifier",1)
+end
+local function actor(node)
+    if node==LocalPlayer.Character or protected[node.Name:lower()] then return true end
+    local class=node.ClassName
+    if class=="Tool" or class=="Accessory" or class=="Camera" or class=="WorldModel" then return true end
+    if class=="Model" then
+        return node:FindFirstChildOfClass("Humanoid") or node:FindFirstChild("HumanoidRootPart")
+            or node:FindFirstChildOfClass("AnimationController")
+    end
+    return false
 end
 local function scenery(obj)
-    local node=obj.Parent
+    if protected[obj.Name:lower()] or obj.Name=="HumanoidRootPart" then return false end
+    local node,named=obj.Parent,false
     while node and node~=Workspace do
-        if skip[node.Name] or node==LocalPlayer.Character or node:IsA("Tool") or
-            node:IsA("Accessory") or node:IsA("Camera") or node:IsA("WorldModel") or
-            node:FindFirstChildOfClass("Humanoid") or node:FindFirstChildOfClass("AnimationController")
-            or node.Name=="_WorldOrigin" or node.Name=="Effects" or node.Name=="VFX" then return false end
+        if actor(node) then return false end
+        if not named and sceneryRoots[node.Name:lower()] then named=true end
         node=node.Parent
     end
-    return node==Workspace
-end
-local function fixed(obj)
-    if obj.Anchored then return true end
+    if node~=Workspace then return false end
+    if named or obj.Anchored then return true end
     local root=obj.AssemblyRootPart
     return root~=nil and root.Anchored
 end
-local function optimize(obj)
-    local class = obj.ClassName
-    if effects[class] then
-        if FIX_LAG and obj.Enabled then obj.Enabled = false end
-    elseif mapHidden and (class=="Decal" or class=="Texture") then
-        local p=obj.Parent
-        if p and p:IsA("BasePart") and fixed(p) and scenery(p) then hide(obj) end
-    elseif class ~= "Terrain" and obj:IsA("BasePart") and fixed(obj) and scenery(obj) then
-        if mapHidden then hide(obj) end
-        if FIX_LAG then
+-- Vật thể CanQuery=false không có trong truy vấn bán kính. Duyệt luân phiên
+-- cả nhóm này và các hiệu ứng đã tải, không mở kết nối cho từng vật thể.
+local extras,slots,cursor={},{},1
+local function track(obj)
+    if slots[obj] then return end
+    extras[#extras+1]=obj
+    slots[obj]=#extras
+end
+local function forget(obj)
+    release(obj)
+    local pos=slots[obj]
+    if not pos then return end
+    local last=extras[#extras]
+    extras[pos]=last
+    slots[last]=pos
+    extras[#extras]=nil
+    slots[obj]=nil
+end
+local function optimize(obj,refreshOnly)
+    local class=obj.ClassName
+    if class=="Terrain" then
+        if mapHidden then hide(obj,"WaterTransparency",1) end
+    elseif effects[class] then
+        if mapHidden then
+            track(obj)
+            hide(obj,"Enabled",false)
+        end
+    elseif class=="Decal" or class=="Texture" or class=="SurfaceGui" then
+        if not mapHidden then return end
+        local part=obj.Parent
+        if part and part:IsA("BasePart") and part.ClassName~="Terrain" and scenery(part) then
+            track(obj)
+            if class=="SurfaceGui" then hide(obj,"Enabled",false) else hide(obj) end
+        else
+            forget(obj)
+        end
+    elseif obj:IsA("BasePart") then
+        if not scenery(obj) then forget(obj) return false end
+        local masked=false
+        if mapHidden then
+            masked=hide(obj)
+            if obj.CanQuery==false then track(obj) end
+        end
+        if FIX_LAG and not refreshOnly and not masked then
             if obj.Material~=Enum.Material.Plastic then obj.Material=Enum.Material.Plastic end
             if obj.Reflectance~=0 then obj.Reflectance=0 end
             if obj.CastShadow then obj.CastShadow=false end
         end
+        return masked
     end
 end
-local scanVersion=0
 local mapLink
 local function watchMap(root)
     if mapLink then mapLink:Disconnect() mapLink=nil end
     if not root then return end
     mapLink=root.DescendantRemoving:Connect(function(obj)
-        if alive then release(obj) end
+        if alive then forget(obj) end
     end)
 end
 watchMap(Workspace:FindFirstChild("Map"))
@@ -243,41 +303,51 @@ local function scan(root,version)
     if not root then return end
     local stack={root}
     local n,t=0,os.clock()
-    while alive and #stack>0 and (not version or version==scanVersion) do
+    while alive and #stack>0 and version==scanVersion do
         local obj=table.remove(stack)
         pcall(optimize,obj)
-        for _,v in ipairs(obj:GetChildren()) do stack[#stack+1]=v end
+        local first
+        for _,v in ipairs(obj:GetChildren()) do
+            if obj==Workspace and v.Name=="Map" then first=v else stack[#stack+1]=v end
+        end
+        if first then stack[#stack+1]=first end
         n=n+1
-        if n>=240 or (n%16==0 and os.clock()-t>.0015) then
+        if n>=280 or (n%16==0 and os.clock()-t>.002) then
             task.wait()
             n,t=0,os.clock()
         end
     end
-    if alive and updateMapLabel then updateMapLabel() end
+    if alive and version==scanVersion then
+        session.scanning=false
+        if updateMapLabel then updateMapLabel() end
+    end
+end
+local function startScan()
+    session.scanning=true
+    local terrain=Workspace:FindFirstChildOfClass("Terrain")
+    if terrain then pcall(optimize,terrain) end
+    task.spawn(scan,Workspace,scanVersion)
 end
 listen(Workspace.DescendantAdded,function(obj)
-    if (mapHidden and (obj.ClassName=="Texture" or obj.ClassName=="Decal")) or (FIX_LAG and effects[obj.ClassName]) or ((FIX_LAG or mapHidden) and obj:IsA("BasePart")) then
+    local class=obj.ClassName
+    if (mapHidden and (class=="Texture" or class=="Decal" or class=="SurfaceGui" or effects[class] or class=="Terrain"))
+        or ((FIX_LAG or mapHidden) and obj:IsA("BasePart")) then
         pcall(optimize,obj)
+    elseif mapHidden and (class=="Humanoid" or class=="AnimationController") then
+        -- Khi một model tải từng phần, Humanoid có thể đến sau thân và đầu.
+        local model=obj.Parent
+        if model and model.ClassName=="Model" then
+            for _,v in ipairs(model:GetDescendants()) do
+                if not effects[v.ClassName] then forget(v) end
+            end
+        end
     end
 end)
-listen(Workspace.DescendantRemoving,function(obj)
-    release(obj)
-end)
-if FIX_LAG or mapHidden then task.spawn(scan, Workspace) end
+listen(Workspace.DescendantRemoving,forget)
+if FIX_LAG or mapHidden then startScan() end
 
--- The world scan still has no range limit. Only this extra pass is local.
-local radius=math.min(250,math.max(0,tonumber(cfg("NEAR_RADIUS",140)) or 140))
+-- Lượt gần độc lập với lượt quét toàn cảnh. Ưu tiên vùng người chơi vừa đến.
 local nearBusy,nextNear=false,0
-local function recheckPart(part)
-    if part.ClassName=="Terrain" then return false end
-    if not fixed(part) or not scenery(part) then
-        release(part)
-        return false
-    end
-    hide(part)
-    local record=hidden[part]
-    return record~=nil and part[record.key]==1
-end
 local function checkNearby()
     if not mapHidden or radius==0 or nearBusy or os.clock()<nextNear then return end
     local char=LocalPlayer.Character
@@ -292,9 +362,11 @@ local function checkNearby()
             local count=0
             for i,part in ipairs(parts) do
                 if not alive or not mapHidden or version~=scanVersion or char~=LocalPlayer.Character then return end
-                local safe,wasHidden=pcall(recheckPart,part)
-                if safe and wasHidden then count=count+1 end
-                if i%80==0 then task.wait() end
+                if part.ClassName~="Terrain" then
+                    local safe,wasHidden=pcall(optimize,part,true)
+                    if safe and wasHidden then count=count+1 end
+                end
+                if i%96==0 then task.wait() end
             end
             return count
         end)
@@ -304,6 +376,20 @@ local function checkNearby()
             updateMapLabel()
         end
     end)
+end
+local function refreshExtras()
+    while alive do
+        if mapHidden then
+            for _=1,math.min(96,#extras) do
+                if cursor>#extras then cursor=1 end
+                local obj=extras[cursor]
+                if not obj then break end
+                cursor=cursor+1
+                if obj.Parent then pcall(optimize,obj,true) else forget(obj) end
+            end
+        end
+        task.wait(.25)
+    end
 end
 
 local function makeLabel(y, size, x)
@@ -439,7 +525,7 @@ local targets = {
     {"Valkyrie Helm","ValkyrieHelm"},
     {"Skull Guitar","Soul Guitar","SkullGuitar","SoulGuitar"},
     {"Mirror Fractal","MirrorFractal"},
-    {"Pull Lever","PulledLever","LeverPulled","HasPulledLever"}
+    {"Pull Lever","PullLever","Pulled Lever","PulledLever","LeverPulled","HasPulledLever"}
 }
 local function verdict(v,lever)
     if type(v)=="boolean" then return v end
@@ -447,19 +533,23 @@ local function verdict(v,lever)
 end
 local function check(folder,alias,lever)
     local node=folder:FindFirstChild(alias)
+    local state
+    local function merge(v)
+        if v==nil then return end
+        if state~=nil and v~=state then state="?" else state=v end
+    end
     if not alias:find(" ") then
-        local v=verdict(folder:GetAttribute(alias),lever)
-        if v~=nil then return v end
+        merge(verdict(folder:GetAttribute(alias),lever))
     end
-    if not node then return end
-    if not lever and node:IsA("Tool") then return true end
-    if node:IsA("ValueBase") then return verdict(node.Value,lever) end
-    for _,key in ipairs(lever and {"Pulled"} or {"Owned","Count","Amount"}) do
+    if not node then return state end
+    if not lever and (node:IsA("Tool") or node:IsA("Accessory")) then merge(true) end
+    if node:IsA("ValueBase") then merge(verdict(node.Value,lever)) end
+    for _,key in ipairs(lever and {"Pulled","Completed"} or {"Owned","Unlocked","Count","Amount","Quantity"}) do
         local item=node:FindFirstChild(key)
-        local v=verdict(node:GetAttribute(key),lever)
-        if v==nil and item and item:IsA("ValueBase") then v=verdict(item.Value,lever) end
-        if v~=nil then return v end
+        merge(verdict(node:GetAttribute(key),lever))
+        if item and item:IsA("ValueBase") then merge(verdict(item.Value,lever)) end
     end
+    return state
 end
 -- Only visible Roblox inventory entries. Do not read unrelated overlays or shops.
 local seenInBag={}
@@ -479,11 +569,92 @@ for i,aliases in ipairs({
 }) do
     for _,name in ipairs(aliases) do bagNames[normalized(name)]=i end
 end
--- Read only the inventory for the current player. One request in flight,
--- no retries on a hanging call, no external endpoint or account identifier.
+-- Kho riêng của người chơi. Không dùng bảng tiến độ bên ngoài hay danh sách bán đồ.
 local inventoryEnabled=cfg("READ_INVENTORY",true) and game.GameId==994732206
 local inventory,invBusy,invStart,nextRead,invAt={},false,0,0,0
-local invStatus=inventoryEnabled and "Chờ kho" or "Kho cục bộ"
+local invStatus=inventoryEnabled and "Kho đang chờ"
+    or (not cfg("READ_INVENTORY",true) and "Kho đã tắt" or "Kho ngoài Blox Fruits")
+local leverNames={}
+for _,alias in ipairs(targets[6]) do leverNames[normalized(alias)]=true end
+local groups={inventory=true,items=true,data=true,materials=true,weapons=true,
+    swords=true,guns=true,accessories=true,melee=true,fightingstyles=true,
+    fightingstylesowned=true,progress=true,questprogress=true,unlocks=true,quests=true}
+local function entryState(index,entry)
+    if type(entry)~="table" then
+        if type(entry)=="boolean" then return entry end
+        if index~=6 then return verdict(tonumber(entry),false) end
+        return nil
+    end
+    if index==6 then
+        for _,key in ipairs({"Pulled","pulled","LeverPulled","Completed","completed"}) do
+            if type(entry[key])=="boolean" then return entry[key] end
+        end
+        return nil
+    end
+    local yes=false
+    for _,key in ipairs({"Owned","owned","Unlocked","unlocked","Count","count",
+                         "Amount","amount","Quantity","quantity"}) do
+        local raw=entry[key]
+        if raw~=nil then
+            local value=verdict(raw,false)
+            if type(raw)=="string" then
+                if raw=="true" or raw=="false" then value=raw=="true"
+                else value=verdict(tonumber(raw),false) end
+            end
+            if value~=true then return value end
+            yes=true
+        end
+    end
+    -- Vật liệu phải có số lượng dương hoặc cờ sở hữu rõ ràng.
+    if yes then return true end
+    if index~=5 and type(entry.Name or entry.name)=="string" then return true end
+end
+local function parseInventory(entries)
+    local matches,conflict,visited={},{},{}
+    local total,remaining=0,4096
+    local function item(name,entry)
+        if type(name)~="string" then return end
+        local key=normalized(name)
+        total=total+1
+        local index=bagNames[key] or (leverNames[key] and 6)
+        if not index or conflict[index] then return end
+        local state=entryState(index,entry)
+        if state==nil then return end
+        if matches[index]~=nil and state~=matches[index] then
+            matches[index]=nil
+            conflict[index]=true
+        else
+            matches[index]=state
+        end
+    end
+    local function visit(rows,depth)
+        if depth>5 or visited[rows] then return end
+        visited[rows]=true
+        for k,v in pairs(rows) do
+            remaining=remaining-1
+            if remaining<0 then return end
+            local key=type(k)=="string" and normalized(k) or ""
+            if type(v)=="table" and groups[(key:gsub(" ",""))] then
+                visit(v,depth+1)
+            elseif type(v)=="table" and type(v.Name or v.name)=="string" then
+                item(v.Name or v.name,v)
+            elseif bagNames[key] or leverNames[key] then
+                item(k,v)
+            elseif type(k)=="number" and type(v)=="table" then
+                visit(v,depth+1)
+            end
+        end
+    end
+    visit(entries,0)
+    if remaining<0 then return nil,"Kho quá nhiều dòng" end
+    if total==0 then return nil,"Kho trống hoặc sai định dạng" end
+    local count=0
+    for i=1,6 do
+        if conflict[i] then matches[i]="?" end
+        if matches[i]==true then count=count+1 end
+    end
+    return matches,"Kho: "..total.." dòng · "..count.." khớp"
+end
 local function fetchOwnInventory()
     local storage=game:GetService("ReplicatedStorage")
     local remotes=storage:FindFirstChild("Remotes")
@@ -491,22 +662,7 @@ local function fetchOwnInventory()
     if not reader or not reader:IsA("RemoteFunction") then return nil,"Kho chưa sẵn sàng" end
     local entries=reader:InvokeServer("getInventory")
     if type(entries)~="table" then return nil,"Kho không phản hồi" end
-    local matches,total={},0
-    for _,item in pairs(entries) do
-        if type(item)=="table" and type(item.Name)=="string" then
-            total=total+1
-            local index=bagNames[normalized(item.Name)]
-            if index and item.Owned~=false and item.Unlocked~=false then
-                local amount=item.Count
-                if amount==nil then amount=item.Amount end
-                if (amount==nil and index~=5) or (tonumber(amount) or 0)>0 then
-                    matches[index]=true
-                end
-            end
-        end
-    end
-    if total==0 then return nil,"Kho trống hoặc chưa đọc được" end
-    return matches,"Kho: "..total.." dòng"
+    return parseInventory(entries)
 end
 local function requestInventory()
     if not inventoryEnabled then return end
@@ -526,7 +682,9 @@ local function requestInventory()
         inventory=(ok and fresh and found) or {}
         invAt=os.clock()
         invStatus=not fresh and "Kho phản hồi chậm" or (ok and status) or "Không đọc được kho"
-        nextRead=os.clock()+((ok and found) and 30 or 45)
+        -- Nếu game chưa tải xong đối tượng đọc kho, chưa có lệnh nào được gửi.
+        local delay=ok and status=="Kho chưa sẵn sàng" and 3 or ((ok and found) and 30 or 45)
+        nextRead=os.clock()+delay
     end)
 end
 local function inspectBag()
@@ -557,48 +715,83 @@ local function inspectBag()
         end
     end
 end
+-- Những thư mục này có thể nằm trong Data hoặc lồng bên trong Inventory.
+local folders={"Inventory","Items","Backpack","Materials","Weapons","Accessories",
+    "Swords","Guns","Melee","FightingStyles","Fighting Styles","Quests",
+    "QuestProgress","Progress","Unlocks"}
+local function dataRoots()
+    local roots={LocalPlayer}
+    local function add(obj)
+        if obj and #roots<32 then roots[#roots+1]=obj end
+    end
+    add(LocalPlayer:FindFirstChild("Data"))
+    add(LocalPlayer.Character)
+    local i=1
+    while i<=#roots and #roots<32 do
+        local node=roots[i]
+        if not node:IsA("ValueBase") and not node:IsA("Tool") then
+            for _,key in ipairs(folders) do add(node:FindFirstChild(key)) end
+        end
+        i=i+1
+    end
+    return roots
+end
+local wornKeys={Melee=1,FightingStyle=1,EquippedMelee=1,Sword=2,
+    EquippedSword=2,Accessory=3,EquippedAccessory=3,Gun=4,EquippedGun=4}
+local function equipped()
+    local worn={}
+    local data=LocalPlayer:FindFirstChild("Data")
+    if data then
+        for key,index in pairs(wornKeys) do
+            local obj=data:FindFirstChild(key)
+            local v=obj and obj:IsA("ValueBase") and obj.Value or data:GetAttribute(key)
+            if type(v)=="string" and bagNames[normalized(v)]==index then worn[index]=true end
+        end
+    end
+    return worn
+end
+local function mapStatus()
+    if not mapHidden then return "Map đang hiện" end
+    local near=radius==0 and "tắt" or tostring(session.nearby or "?")
+    return "Ẩn gần: "..near.." · "..(session.scanning and "đang quét" or ("R="..radius))
+end
 local function progressCount()
     requestInventory()
     pcall(inspectBag)
-    local roots={LocalPlayer}
-    for _,key in ipairs({"Data","Inventory","Backpack","Materials","QuestProgress"}) do
-        local folder=LocalPlayer:FindFirstChild(key)
-        if folder then roots[#roots+1]=folder end
-    end
-    if LocalPlayer.Character then roots[#roots+1]=LocalPlayer.Character end
-    local initial=#roots
-    for j=2,initial do
-        for _,key in ipairs({"Inventory","Materials","Weapons","Accessories","FightingStyles","Quests","Progress","Unlocks"}) do
-            local f=roots[j]:FindFirstChild(key)
-            if f then roots[#roots+1]=f end
-        end
-    end
+    local roots=dataRoots()
+    local worn=equipped()
     local results,yes,unknown={},0,0
+    local now=os.clock()
     for i,keys in ipairs(targets) do
-        local positive,negative,source=false,false,""
+        local positive,negative,source=worn[i]==true,false," [Đeo]"
         for _,root in ipairs(roots) do
             for _,key in ipairs(keys) do
                 local found=check(root,key,i==6)
                 if found==true then
                     positive=true
                     source=root==LocalPlayer.Character and " [Đeo]" or root.Name=="Backpack" and " [Ba lô]" or " [Dữ liệu]"
-                elseif found==false then negative=true end
+                elseif found==false then negative=true
+                elseif found=="?" then positive,negative=true,true end
             end
         end
-        if inventory[i] and os.clock()-invAt<40 then
-            positive,source=true," [Kho]"
-        elseif not positive and not negative and seenInBag[i] and os.clock()-seenInBag[i]<30 then
+        if now-invAt<40 then
+            if inventory[i]==true then positive,source=true," [Kho]"
+            elseif inventory[i]==false then negative=true
+            elseif inventory[i]=="?" then negative,positive=true,true end
+        end
+        if not positive and not negative and seenInBag[i] and now-seenInBag[i]<30 then
             positive,source=true," [Túi]"
         end
         local state="?"
         if positive and not negative then state="OK" yes=yes+1
         elseif negative and not positive then state="NO"
         else unknown=unknown+1 end
-        results[i]=state.."  "..keys[1]..(state=="OK" and source or "")
+        local note=state=="OK" and source or (positive and negative and " [lệch]" or "")
+        results[i]=state.."  "..keys[1]..note
     end
     session.inventoryStatus=invStatus
     results[7]=invStatus
-    results[8]=mapHidden and ("Ẩn gần: "..tostring(session.nearby or "?").." | R="..radius) or "Map đang hiện"
+    results[8]=mapStatus()
     return yes,unknown,table.concat(results,"\n")
 end
 local infoVisible=cfg("SHOW_INFO",true)~=false
@@ -619,11 +812,11 @@ local function button(x,width)
 end
 local info=button(-65,59)
 local map=button(-160,90)
-local list=button(-220,55)
-list.Text="6 mục"
+local list=button(-261,96)
+list.Text="6 mục · "..session.version
 local detail=Instance.new("TextLabel")
-detail.Size=UDim2.new(0,238,0,152)
-detail.Position=UDim2.new(1,-244,0,40)
+detail.Size=UDim2.new(0,255,0,158)
+detail.Position=UDim2.new(1,-261,0,40)
 detail.Font=Enum.Font.Code
 detail.TextSize=13
 detail.TextColor3=rgb(223,242,255)
@@ -656,7 +849,14 @@ session.setMapHidden=function(on)
     nextNear,session.nearby=0,nil
     refresh()
     scanVersion=scanVersion+1
-    if mapHidden then task.spawn(scan,Workspace,scanVersion) else releaseMap() end
+    session.scanning=false
+    if mapHidden then
+        checkNearby()
+        startScan()
+    else
+        extras,slots,cursor={},{},1
+        task.spawn(releaseMap,scanVersion)
+    end
 end
 listen(info.Activated,function() session.setInfo(not infoVisible) end)
 listen(map.Activated,function() session.setMapHidden(not mapHidden) end)
@@ -688,7 +888,9 @@ local function updateStats()
         if alive then write(nameLine,text) end
     end
     local success,count,unknown,summary=pcall(progressCount)
-    if not success then count,unknown,summary=0,6,"Chưa đọc được dữ liệu" end
+    if not success then
+        count,unknown,summary=0,6,"Chưa đọc được dữ liệu\n"..invStatus.."\n"..mapStatus()
+    end
     if detail.Text~=summary then detail.Text=summary end
     session.details=summary
     session.unknown=unknown
@@ -742,6 +944,8 @@ task.spawn(function()
     end
     if alive then stop(false) end
 end)
+
+task.spawn(refreshExtras)
 
 if SHOW_FPS or FPS_LIMIT > 0 then
     local frames, last = 0, os.clock()
