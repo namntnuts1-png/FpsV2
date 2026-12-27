@@ -1,4 +1,4 @@
--- InfoHUD 1.4.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.4.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ẩn tin ẩn thanh dưới. Ẩn map ẩn cảnh tĩnh. 6 mục mở chi tiết.
 -- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=true để ẩn ngay. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
 -- Chỉ xác nhận đủ khi LV >= 2800 và đủ sáu bằng chứng. ? là chưa biết.
@@ -150,32 +150,57 @@ local effects = {ParticleEmitter=true, Trail=true, Beam=true, Smoke=true,
     Fire=true, Sparkles=true, PointLight=true, SpotLight=true, SurfaceLight=true}
 local skip = {Enemies=true, NPCs=true, Characters=true, Players=true, Boats=true,
     SeaBeasts=true, Bosses=true, Monsters=true, Mobs=true}
-local function restore(obj, value)
-    if obj.LocalTransparencyModifier == 1 then obj.LocalTransparencyModifier = value end
+local hiddenCount=0
+local updateMapLabel
+local function restore(obj, record)
+    if obj[record.key]==1 then obj[record.key]=record.old end
 end
-releaseMap = function()
-    for obj, value in pairs(hidden) do pcall(restore,obj,value) end
-    hidden = setmetatable({}, {__mode="k"})
+local function release(obj)
+    local record=hidden[obj]
+    if not record then return end
+    hidden[obj]=nil
+    hiddenCount=math.max(0,hiddenCount-1)
+    pcall(restore,obj,record)
+end
+releaseMap=function()
+    for obj in pairs(hidden) do release(obj) end
+    hiddenCount=0
+    if updateMapLabel then updateMapLabel() end
+end
+local function mask(obj,key)
+    local old=obj[key]
+    if type(old)~="number" or old>=1 then return false end
+    obj[key]=1
+    if obj[key]~=1 then return false end
+    hidden[obj]={key=key,old=old}
+    hiddenCount=hiddenCount+1
+    return true
+end
+local function hide(obj)
+    if hidden[obj] or obj.Transparency>=1 then return end
+    local ok,changed=pcall(mask,obj,"LocalTransparencyModifier")
+    if not ok or not changed then pcall(mask,obj,"Transparency") end
 end
 local function scenery(obj)
-    local node = obj.Parent
-    while node and node ~= Workspace do
-        if skip[node.Name] or node:FindFirstChildOfClass("Humanoid") or
-            node:FindFirstChildOfClass("AnimationController") then return false end
-        if node.Parent == Workspace then return node.Name == "Map" end
-        node = node.Parent
+    local node=obj.Parent
+    while node and node~=Workspace do
+        if skip[node.Name] or node==LocalPlayer.Character or node:IsA("Tool") or
+            node:IsA("Accessory") or node:IsA("Camera") or node:IsA("WorldModel") or
+            node:FindFirstChildOfClass("Humanoid") or node:FindFirstChildOfClass("AnimationController")
+            or node.Name=="_WorldOrigin" or node.Name=="Effects" or node.Name=="VFX" then return false end
+        node=node.Parent
     end
-    return false
+    return node==Workspace
 end
 local function optimize(obj)
     local class = obj.ClassName
     if effects[class] then
         if FIX_LAG and obj.Enabled then obj.Enabled = false end
+    elseif mapHidden and (class=="Decal" or class=="Texture") then
+        local p=obj.Parent
+        if p and p:IsA("BasePart") and p.Anchored and scenery(p) then hide(obj) end
     elseif class ~= "Terrain" and obj:IsA("BasePart") and obj.Anchored and scenery(obj) then
-        if mapHidden and hidden[obj]==nil and obj.Transparency<1 then
-            hidden[obj]=obj.LocalTransparencyModifier
-            obj.LocalTransparencyModifier=1
-        end
+        if mapHidden then hide(obj) end
         if FIX_LAG then
             if obj.Material~=Enum.Material.Plastic then obj.Material=Enum.Material.Plastic end
             if obj.Reflectance~=0 then obj.Reflectance=0 end
@@ -189,8 +214,7 @@ local function watchMap(root)
     if mapLink then mapLink:Disconnect() mapLink=nil end
     if not root then return end
     mapLink=root.DescendantRemoving:Connect(function(obj)
-        local value=hidden[obj]
-        if alive and value~=nil then hidden[obj]=nil pcall(restore,obj,value) end
+        if alive then release(obj) end
     end)
 end
 watchMap(Workspace:FindFirstChild("Map"))
@@ -212,17 +236,17 @@ local function scan(root,version)
             n,t=0,os.clock()
         end
     end
+    if alive and updateMapLabel then updateMapLabel() end
 end
 listen(Workspace.DescendantAdded,function(obj)
-    if (FIX_LAG and effects[obj.ClassName]) or ((FIX_LAG or mapHidden) and obj:IsA("BasePart") and obj.Anchored) then
+    if (mapHidden and (obj.ClassName=="Texture" or obj.ClassName=="Decal")) or (FIX_LAG and effects[obj.ClassName]) or ((FIX_LAG or mapHidden) and obj:IsA("BasePart") and obj.Anchored) then
         pcall(optimize,obj)
     end
 end)
 listen(Workspace.DescendantRemoving,function(obj)
-    local value=hidden[obj]
-    if value~=nil then hidden[obj]=nil pcall(restore,obj,value) end
+    release(obj)
 end)
-if FIX_LAG or mapHidden then task.spawn(scan, FIX_LAG and Workspace or Workspace:FindFirstChild("Map")) end
+if FIX_LAG or mapHidden then task.spawn(scan, Workspace) end
 
 local function makeLabel(y, size, x)
     local l = Instance.new("TextLabel")
@@ -379,7 +403,54 @@ local function check(folder,alias,lever)
         if v~=nil then return v end
     end
 end
+-- Only visible Roblox inventory entries. Do not read unrelated overlays or shops.
+local seenInBag={}
+local function normalized(text)
+    return (text:gsub("<[^>]+>",""):gsub("%s+"," "):match("^%s*(.-)%s*$")):lower()
+end
+local bagNames={}
+for i=1,5 do
+    for _,name in ipairs(targets[i]) do bagNames[normalized(name)]=i end
+end
+for i,aliases in ipairs({
+    {"Thần Diệt Quyền","Thần diệt quyền"},
+    {"Song Kiếm Nhật Bị Nguyền","Song Kiếm Nhật bị nguyền","Song Kiếm Bị Nguyền","Song Kiếm Nhật Bị Nguyền Rủa"},
+    {"Mũ Valkyrie","Mũ Chiến Binh Valkyrie"},
+    {"Đàn Guitar Linh Hồn","Guitar Linh Hồn","Đàn Guitar Đầu Lâu"},
+    {"Mảnh Gương","Mảnh Vỡ Gương"}
+}) do
+    for _,name in ipairs(aliases) do bagNames[normalized(name)]=i end
+end
+local function inspectBag()
+    local pg=LocalPlayer:FindFirstChild("PlayerGui")
+    local main=pg and pg:FindFirstChild("Main")
+    if not main or (main:IsA("ScreenGui") and not main.Enabled) then return end
+    local root=main:FindFirstChild("Inventory") or main:FindFirstChild("InventoryFrame") or main:FindFirstChild("Inventory",true)
+    if not root then return end
+    local ancestor=root
+    while ancestor and ancestor~=main do
+        if ancestor:IsA("GuiObject") and not ancestor.Visible then return end
+        ancestor=ancestor.Parent
+    end
+    local stack={root}
+    local n=0
+    while #stack>0 and n<3000 do
+        n=n+1
+        local obj=table.remove(stack)
+        if not obj:IsA("GuiObject") or obj.Visible then
+            local item
+            if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                item=bagNames[normalized(obj.ContentText or "")] or bagNames[normalized(obj.Text or "")]
+            elseif obj:IsA("ImageButton") or obj:IsA("Frame") then
+                item=bagNames[normalized(obj.Name)]
+            end
+            if item then seenInBag[item]=os.clock() end
+            for _,child in ipairs(obj:GetChildren()) do stack[#stack+1]=child end
+        end
+    end
+end
 local function progressCount()
+    pcall(inspectBag)
     local roots={LocalPlayer}
     for _,key in ipairs({"Data","Inventory","Backpack","Materials","QuestProgress"}) do
         local folder=LocalPlayer:FindFirstChild(key)
@@ -402,11 +473,13 @@ local function progressCount()
                 if found==true then positive=true elseif found==false then negative=true end
             end
         end
+        local fromBag=not positive and not negative and seenInBag[i] and os.clock()-seenInBag[i]<90
+        if fromBag then positive=true end
         local state="?"
         if positive and not negative then state="OK" yes=yes+1
         elseif negative and not positive then state="NO"
         else unknown=unknown+1 end
-        results[i]=state.."   "..keys[1]
+        results[i]=state.."  "..keys[1]..(fromBag and " [Túi]" or "")
     end
     return yes,unknown,table.concat(results,"\n")
 end
@@ -427,14 +500,14 @@ local function button(x,width)
     return btn
 end
 local info=button(-65,59)
-local map=button(-137,67)
-local list=button(-197,55)
+local map=button(-160,90)
+local list=button(-220,55)
 list.Text="6 mục"
 local detail=Instance.new("TextLabel")
-detail.Size=UDim2.new(0,196,0,135)
-detail.Position=UDim2.new(1,-202,0,40)
+detail.Size=UDim2.new(0,229,0,135)
+detail.Position=UDim2.new(1,-235,0,40)
 detail.Font=Enum.Font.Code
-detail.TextSize=14
+detail.TextSize=13
 detail.TextColor3=rgb(223,242,255)
 detail.BackgroundColor3=rgb(12,23,38)
 detail.Text="Đang đọc…"
@@ -442,11 +515,15 @@ detail.ZIndex=1010
 detail.Visible=false
 detail.Parent=gui
 round(detail,.08)
+updateMapLabel=function()
+    session.hiddenCount=hiddenCount
+    map.Text=mapHidden and ("Hiện map "..hiddenCount) or "Ẩn map"
+end
 local function refresh()
     if dock then dock.Visible=infoVisible end
     info.Visible=dock~=nil
     info.Text=infoVisible and "Ẩn tin" or "Hiện tin"
-    map.Text=mapHidden and "Hiện map" or "Ẩn map"
+    updateMapLabel()
     session.mapHidden=mapHidden
     session.infoVisible=infoVisible
 end
@@ -460,7 +537,7 @@ session.setMapHidden=function(on)
     mapHidden=on==true
     refresh()
     scanVersion=scanVersion+1
-    if mapHidden then task.spawn(scan,Workspace:FindFirstChild("Map"),scanVersion) else releaseMap() end
+    if mapHidden then task.spawn(scan,Workspace,scanVersion) else releaseMap() end
 end
 listen(info.Activated,function() session.setInfo(not infoVisible) end)
 listen(map.Activated,function() session.setMapHidden(not mapHidden) end)
@@ -537,6 +614,7 @@ local function updatePing()
 end
 task.spawn(function()
     while alive and gui.Parent do
+        updateMapLabel()
         applyLimit()
         if pingLabel then updatePing() end
         updateStats()
