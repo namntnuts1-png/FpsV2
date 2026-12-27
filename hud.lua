@@ -1,4 +1,4 @@
--- InfoHUD 1.4.6D | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.4.7 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng. 6 mục mở chi tiết.
 -- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=false để bắt đầu với map hiện. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
 -- READ_INVENTORY=false nếu muốn tắt bước hỏi kho của người chơi hiện tại.
@@ -53,7 +53,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.4.6D"}, {}
+local session, connections = {version="1.4.7"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -1075,9 +1075,107 @@ local function matchCard(obj,root,inList,strong,text,split)
     end
     return index,count==nil or count>0
 end
+-- Lượt đọc thứ hai chỉ trong cửa sổ túi. Trò chơi có thể giữ tên
+-- Template/Preview trên thẻ đã điền dữ liệu. Ghép theo nhánh chung
+-- nhỏ nhất của loại đồ và tên, không ghép chữ giữa hai thẻ.
+local cardKinds={kiem=2,sword=2,swords=2,phukien=3,accessory=3,accessories=3,
+    sung=4,gun=4,guns=4,vatlieu=5,nguyenlieu=5,material=5,materials=5}
+local function readTypedCards(root,found,lines)
+    local nodes,typed,since=0,0,os.clock()
+    local function read(obj,depth)
+        if depth>40 or nodes>=8000 or not alive or not visible(obj) or obj:IsA("TextBox") then return end
+        nodes=nodes+1
+        if nodes%96==0 and os.clock()-since>.003 then
+            task.wait()
+            if not alive then return end
+            since=os.clock()
+        end
+        local key=obj.Name:lower()
+        if ignoreUI[key] and key~="template" and key~="preview" and key~="search" and key~="searchbar" then return end
+        local kids=obj:GetChildren()
+        local blocked=false
+        if obj~=root and not obj:IsA("ScrollingFrame") and #kids<=40 then
+            for _,child in ipairs(kids) do
+                local k=child.Name:lower()
+                if visible(child) and (k=="locked" or k=="unowned" or k=="notowned") then return {stop=true} end
+            end
+        end
+        local info
+        local function add(kind,id,count,word,origin)
+            info=info or {words={}}
+            if kind then
+                if info.kind and info.kind~=kind then info.mixed=true end
+                info.kind=kind
+            end
+            if id then
+                if info.id and info.id~=id then info.mixed=true end
+                info.id,info.origin=id,origin
+            end
+            if count then info.amount=math.min(info.amount or count,count) end
+            if word and #info.words<5 then info.words[#info.words+1]={word,origin} end
+        end
+        local text=textOf(obj)
+        if text~="" then
+            local kind=cardKinds[keyOf(text)]
+            local id,count=nameIndex(text)
+            if not id and obj.Text then id,count=nameIndex(obj.Text) end
+            if not kind and obj.Text then kind=cardKinds[keyOf(obj.Text)] end
+            local amount=count or quantity(text,key=="count" or key=="quantity" or key=="amount")
+            if kind then typed=typed+1 end
+            local fragment
+            if not kind and not id and not amount and #text<=48 then fragment=text end
+            add(kind,id,amount,fragment,obj)
+        end
+        for _,child in ipairs(kids) do
+            if nodes>=8000 or not alive then break end
+            local k=child.Name:lower()
+            if visible(child) and (k=="locked" or k=="unowned" or k=="notowned") then blocked=true end
+            local part=read(child,depth+1)
+            if part then
+                if part.stop then blocked=true
+                else
+                    add(part.kind,part.id,part.amount,nil,part.origin)
+                    for _,pair in ipairs(part.words) do add(nil,nil,nil,pair[1],pair[2]) end
+                end
+            end
+        end
+        if not info then return end
+        if blocked or info.mixed or obj==root or obj:IsA("ScrollingFrame") then return {stop=true} end
+        if not info.kind then return info end
+        if not info.id and #info.words>=2 and #info.words<=4 then
+            table.sort(info.words,function(a,b)
+                local x,y=a[2].AbsolutePosition,b[2].AbsolutePosition
+                if x and y and x.Y~=y.Y then return x.Y<y.Y end
+                if x and y and x.X~=y.X then return x.X<y.X end
+                return (a[2].LayoutOrder or 0)<(b[2].LayoutOrder or 0)
+            end)
+            local phrases={}
+            for _,word in ipairs(info.words) do phrases[#phrases+1]=word[1] end
+            info.id=nameIndex(table.concat(phrases," "))
+            info.origin=info.words[1][2]
+        end
+        if not info.id then return info end
+        if info.id~=info.kind then return {stop=true} end
+        if info.id==5 and not info.amount then return info end
+        local value=info.amount==nil or info.amount>0
+        if found[info.id]~=nil and found[info.id]~=value then found[info.id]="?"
+        else found[info.id]=value end
+        if probe and #lines<5 then
+            lines[#lines+1]=(value and "+ " or "0 ")..probeNames[info.id].."  "..coords(info.origin)
+        end
+        return {stop=true}
+    end
+    read(root,0)
+    return typed
+end
 local function inspectBag()
     probeText="Chưa xác định được vùng túi"
     local lines,skipped={},0
+    local skippedTypes={}
+    local function skippedBranch(key)
+        skipped=skipped+1
+        skippedTypes[key]=(skippedTypes[key] or 0)+1
+    end
     local pg=LocalPlayer:FindFirstChild("PlayerGui")
     local main=pg and pg:FindFirstChild("Main")
     local root,reason,strong
@@ -1104,7 +1202,7 @@ local function inspectBag()
         end
         if not visible(obj) or obj:IsA("TextBox") then return end
         local key=obj.Name:lower()
-        if ignoreUI[key] and key~="template" then skipped=skipped+1 return end
+        if ignoreUI[key] and key~="template" then skippedBranch(key) return end
         local kids=obj:GetChildren()
         local kind,hasIcon=false,obj:IsA("ImageButton") or obj:IsA("ImageLabel")
         local blocked=false
@@ -1127,7 +1225,7 @@ local function inspectBag()
         end
         if blocked and (kind or obj:IsA("GuiButton") or obj:IsA("ImageLabel")) then return end
         -- Chỉ nhận thẻ mẫu đang hiển thị nếu có cả loại đồ và hình minh họa.
-        if key=="template" and not (strong and kind and hasIcon) then skipped=skipped+1 return end
+        if key=="template" and not (strong and kind and hasIcon) then skippedBranch(key) return end
         local combine
         if first and second and (kind or hasIcon) then
             if (first.LayoutOrder or 0)>(second.LayoutOrder or 0) then first,second=second,first end
@@ -1153,6 +1251,10 @@ local function inspectBag()
         end
     end
     visit(root,false,0)
+    local cardLines,typed={},0
+    if skipped>0 or not strong or next(found)==nil or probe then
+        typed=readTypedCards(root,found,cardLines)
+    end
     if not alive or not inside(root,pg) then
         bagPrevious={}
         bagStatus="Túi: đã đóng"
@@ -1175,8 +1277,16 @@ local function inspectBag()
     bagStatus=(strong and "Túi" or "Danh sách")..": "..labels.." nhãn · "..hits.." khớp"..(n>=6000 and "+" or "")
     if probe then
         local where=(strong and "Khung" or "Danh sách").." @ "..coords(root).." (%)"
-        local stats=labels.." nhãn · "..hits.." khớp · bỏ "..skipped.." nhánh"
-        probeText=where.."\n"..stats.."\n"..table.concat(lines,"\n")
+        local stats=labels.." nhãn · "..hits.." khớp · "..typed.." thẻ"
+        if hits==0 and skipped>0 then
+            local top,count="",0
+            for key,num in pairs(skippedTypes) do if num>count then top,count=key,num end end
+            cardLines[1]="Lọc: "..top.." ×"..count
+        end
+        for _,line in ipairs(lines) do
+            if #cardLines<8 then cardLines[#cardLines+1]=line end
+        end
+        probeText=where.."\n"..stats.."\n"..table.concat(cardLines,"\n")
     end
     if hits==0 then previousRoot=nil end
 end
