@@ -1,4 +1,4 @@
--- InfoHUD 1.4.6 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.4.6D | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng. 6 mục mở chi tiết.
 -- Giữ DISABLE_3D=false để thấy quái. HIDE_MAP=false để bắt đầu với map hiện. SHOW_INFO=false để bắt đầu với thanh dưới ẩn.
 -- READ_INVENTORY=false nếu muốn tắt bước hỏi kho của người chơi hiện tại.
@@ -53,7 +53,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.4.6"}, {}
+local session, connections = {version="1.4.6D"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -891,6 +891,32 @@ local function nameIndex(text)
     end
     return index,tonumber(amount)
 end
+-- Chẩn đoán chỉ ghi loại nhãn trong Túi Đồ và vị trí tương đối.
+-- Không in chữ lạ, ô nhập, tên tài khoản, key hay nội dung từ script khác.
+local probe=false
+local probeText="Mở Túi Đồ để kiểm tra"
+local probeNames={"Godhuman","Song Kiếm","Mũ Valkyrie","Guitar","Mảnh Gương"}
+local probeLabels={tuido="Túi Đồ",inventory="Inventory",kiem="Kiếm",sword="Kiếm",
+    sung="Súng",gun="Súng",phukien="Phụ kiện",accessory="Phụ kiện",balo="Ba lô",
+    khobau="Kho báu",khocatgiu="Kho cất giữ",timkiem="Tìm kiếm",search="Tìm kiếm",
+    kiemtushita="Kiếm Tushita",tushita="Tushita",dinhbagai="Đinh Ba Gai",
+    songkiem="Song Kiếm (phần)",nhatbi="Nhật Bị (phần)",nguyen="Nguyền (phần)",
+    mu="Mũ (phần)",valkyrie="Valkyrie (phần)",tatca="Tất cả",all="Tất cả"}
+local function probeName(obj,text)
+    local id=nameIndex(text) or nameIndex(obj.Text or "")
+    if id then return probeNames[id] end
+    local key=keyOf(text):gsub("%(%d+%)$","")
+    return probeLabels[key] or (categories[key] and "Loại đồ") or "Chữ khác"
+end
+local function coords(obj)
+    local ok,value=pcall(function()
+        local p,size=obj.AbsolutePosition,obj.AbsoluteSize
+        local v=Workspace.CurrentCamera.ViewportSize
+        if v.X<=0 or v.Y<=0 then return "--" end
+        return string.format("%.0f,%.0f",(p.X+size.X/2)*100/v.X,(p.Y+size.Y/2)*100/v.Y)
+    end)
+    return ok and value or "--"
+end
 local previousRoot,previousTitle,previousMarker,previousTab
 local function heading(obj)
     local t=keyOf(textOf(obj)):gsub("%(%d+%)$","")
@@ -1050,6 +1076,8 @@ local function matchCard(obj,root,inList,strong,text,split)
     return index,count==nil or count>0
 end
 local function inspectBag()
+    probeText="Chưa xác định được vùng túi"
+    local lines,skipped={},0
     local pg=LocalPlayer:FindFirstChild("PlayerGui")
     local main=pg and pg:FindFirstChild("Main")
     local root,reason,strong
@@ -1059,6 +1087,7 @@ local function inspectBag()
         bagPrevious={}
         session.lastBagRoot=nil
         bagStatus=reason or "Túi: chờ giao diện game"
+        probeText=bagStatus
         return
     end
     if session.lastBagRoot~=root then bagPrevious={} end
@@ -1075,7 +1104,7 @@ local function inspectBag()
         end
         if not visible(obj) or obj:IsA("TextBox") then return end
         local key=obj.Name:lower()
-        if ignoreUI[key] and key~="template" then return end
+        if ignoreUI[key] and key~="template" then skipped=skipped+1 return end
         local kids=obj:GetChildren()
         local kind,hasIcon=false,obj:IsA("ImageButton") or obj:IsA("ImageLabel")
         local blocked=false
@@ -1098,7 +1127,7 @@ local function inspectBag()
         end
         if blocked and (kind or obj:IsA("GuiButton") or obj:IsA("ImageLabel")) then return end
         -- Chỉ nhận thẻ mẫu đang hiển thị nếu có cả loại đồ và hình minh họa.
-        if key=="template" and not (strong and kind and hasIcon) then return end
+        if key=="template" and not (strong and kind and hasIcon) then skipped=skipped+1 return end
         local combine
         if first and second and (kind or hasIcon) then
             if (first.LayoutOrder or 0)>(second.LayoutOrder or 0) then first,second=second,first end
@@ -1109,6 +1138,11 @@ local function inspectBag()
         local text=textOf(obj)
         if text~="" then labels=labels+1 end
         local idx,owned=matchCard(obj,root,inList,strong,text,joined)
+        if probe and text~="" and #lines<8 then
+            local item=idx and probeNames[idx] or probeName(obj,text)
+            local mark=owned==true and "+" or owned==false and "0" or "-"
+            lines[#lines+1]=string.format("%d %s %s  %s",#lines+1,mark,item,coords(obj))
+        end
         if idx then
             if found[idx]~=nil and found[idx]~=owned then found[idx]="?"
             else found[idx]=owned end
@@ -1139,6 +1173,11 @@ local function inspectBag()
     bagPrevious=found
     session.bagLabels,session.bagHits,session.bagScope=labels,hits,strong and "panel" or "list"
     bagStatus=(strong and "Túi" or "Danh sách")..": "..labels.." nhãn · "..hits.." khớp"..(n>=6000 and "+" or "")
+    if probe then
+        local where=(strong and "Khung" or "Danh sách").." @ "..coords(root).." (%)"
+        local stats=labels.." nhãn · "..hits.." khớp · bỏ "..skipped.." nhánh"
+        probeText=where.."\n"..stats.."\n"..table.concat(lines,"\n")
+    end
     if hits==0 then previousRoot=nil end
 end
 -- Những thư mục này có thể nằm trong Data hoặc lồng bên trong Inventory.
@@ -1275,6 +1314,8 @@ local info=button(-65,59)
 local map=button(-160,90)
 local list=button(-261,96)
 list.Text="6 mục · "..session.version
+local inspect=button(-336,70)
+inspect.Text="Soi túi"
 local detail=Instance.new("TextLabel")
 detail.Size=UDim2.new(0,270,0,180)
 detail.Position=UDim2.new(1,-276,0,40)
@@ -1322,7 +1363,18 @@ session.setMapHidden=function(on)
 end
 listen(info.Activated,function() session.setInfo(not infoVisible) end)
 listen(map.Activated,function() session.setMapHidden(not mapHidden) end)
-listen(list.Activated,function() detail.Visible=not detail.Visible end)
+listen(list.Activated,function()
+    detail.Visible=probe or not detail.Visible
+    probe=false
+    inspect.Text="Soi túi"
+    detail.Text=session.details or "Đang đọc…"
+end)
+listen(inspect.Activated,function()
+    probe=not probe
+    inspect.Text=probe and "Trở lại" or "Soi túi"
+    detail.Visible=true
+    detail.Text=probe and "Đang kiểm tra nhãn…" or session.details or "Đang đọc…"
+end)
 refresh()
 local function readStat(key)
     local custom = cfg("READ_STAT", nil)
@@ -1367,8 +1419,10 @@ local function updateStats()
     elseif count==6 then reason="Đã có 6 · kiểm tra LV"
     else reason="Có "..count.." · thiếu "..(6-count) end
     summary=summary.."\n"..reason
-    if detail.Text~=summary then detail.Text=summary end
+    local displayed=probe and probeText or summary
+    if detail.Text~=displayed then detail.Text=displayed end
     session.details=summary
+    session.probeText=probe and probeText or nil
     session.unknown=unknown
     session.progress=count
     if valueLine then
