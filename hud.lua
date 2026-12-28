@@ -1,5 +1,7 @@
--- InfoHUD 1.4.9 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.5.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
 -- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng.
+-- Giữ hoa nhiệm vụ, vật phẩm có dấu hiệu tương tác và hiệu ứng gắn với chúng.
+-- Chỉ khôi phục giá trị do HUD đã đổi, không ép hiển thị hoa chưa xuất hiện.
 -- Đọc RealKid (Account Progress) hoặc Lucious (Roadmap) mỗi 5 giây, kể cả khi ẩn.
 -- ? = không đủ bằng chứng. CHỜ = đợi lần xác nhận thứ hai ở cùng menu, LV >= 2800.
 -- Nếu cần chẩn đoán, xem _G.UGAF_InfoHUD.kaitun và _G.UGAF_InfoHUD.readStatus.
@@ -50,7 +52,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.4.9"}, {}
+local session, connections = {version="1.5.0"}, {}
 local alive = true
 local gui
 local releaseMap
@@ -214,8 +216,37 @@ local function hide(obj,key,target)
     if ok and changed then return true end
     return mask(obj,"LocalTransparencyModifier",1)
 end
-local function actor(node)
-    if node==LocalPlayer.Character or protected[node.Name:lower()] then return true end
+-- Áp dụng cho cả tên đối tượng và tên của các nhóm chứa nó.
+-- Không dựa vào màu, vị trí hay độ trong suốt để suy ra hoa đang có trong game.
+local questNames={
+    flower=true,flowers=true,flower1=true,flower2=true,flower3=true,
+    redflower=true,blueflower=true,yellowflower=true,
+    flowerred=true,flowerblue=true,floweryellow=true,
+    questitem=true,questitems=true,questobject=true,questobjects=true,
+    pickups=true,collectibles=true
+}
+local function questName(key)
+    if questNames[key] then return true end
+    if key:find("flower",1,true) or key:find("quest",1,true) then
+        return questNames[(key:gsub("[%s_%-%.]",""))]==true
+    end
+    return false
+end
+-- Không gắn sự kiện riêng lên hàng nghìn khối địa hình.
+local interactive={}
+local markers={ProximityPrompt=true,ClickDetector=true,TouchTransmitter=true}
+local function keepItem(obj,key)
+    return interactive[obj] or questName(key or obj.Name:lower())
+end
+local function itemBranch(obj)
+    while obj and obj~=Workspace and obj~=Lighting do
+        if keepItem(obj) then return true end
+        obj=obj.Parent
+    end
+    return false
+end
+local function actor(node,key)
+    if node==LocalPlayer.Character or protected[key] or keepItem(node,key) then return true end
     local class=node.ClassName
     if class=="Tool" or class=="Accessory" or class=="Camera" or class=="WorldModel" then return true end
     if class=="Model" then
@@ -225,11 +256,13 @@ local function actor(node)
     return false
 end
 local function scenery(obj)
-    if protected[obj.Name:lower()] or obj.Name=="HumanoidRootPart" then return false end
+    local key=obj.Name:lower()
+    if protected[key] or key=="humanoidrootpart" or keepItem(obj,key) then return false end
     local node,named=obj.Parent,false
     while node and node~=Workspace do
-        if actor(node) then return false end
-        if not named and sceneryRoots[node.Name:lower()] then named=true end
+        local parentKey=node.Name:lower()
+        if actor(node,parentKey) then return false end
+        if not named and sceneryRoots[parentKey] then named=true end
         node=node.Parent
     end
     if node~=Workspace then return false end
@@ -270,17 +303,34 @@ local function forget(obj)
     extras[#extras]=nil
     slots[obj]=nil
 end
+-- Nếu dấu hiệu tương tác được tải sau hình ảnh, nhả phần đã ẩn.
+local function registerInteraction(marker)
+    local node=marker.Parent
+    while node and node:IsA("Attachment") do node=node.Parent end
+    if node and node:IsA("Model") then node=node.PrimaryPart end
+    if not node or interactive[node] or not node:IsA("BasePart") or node.ClassName=="Terrain" then return end
+    interactive[node]=true
+    forget(node)
+    if not mapHidden then return end
+    for _,child in ipairs(node:GetDescendants()) do
+        if hidden[child] or slots[child] or positions[child] then forget(child) end
+    end
+end
 local function optimize(obj,refreshOnly)
     local class=obj.ClassName
-    if class=="Terrain" then
+    if markers[class] then
+        registerInteraction(obj)
+    elseif class=="Terrain" then
         if mapHidden then track(obj) hide(obj,"WaterTransparency",1) end
     elseif effects[class] then
+        if itemBranch(obj) then forget(obj) return end
         if mapHidden then
             track(obj)
             hide(obj,"Enabled",false)
         end
     elseif class=="Decal" or class=="Texture" or class=="SurfaceGui" then
         if not mapHidden then return end
+        if keepItem(obj) then forget(obj) return end
         local part=obj.Parent
         if part and part:IsA("BasePart") and part.ClassName~="Terrain" and scenery(part) then
             track(obj)
@@ -378,7 +428,7 @@ end)
 if Lighting.ChildRemoved then listen(Lighting.ChildRemoved,forget) end
 listen(Workspace.DescendantAdded,function(obj)
     local class=obj.ClassName
-    if (mapHidden and (class=="Texture" or class=="Decal" or class=="SurfaceGui" or effects[class] or class=="Terrain"))
+    if ((mapHidden or FIX_LAG) and markers[class]) or (mapHidden and (class=="Texture" or class=="Decal" or class=="SurfaceGui" or effects[class] or class=="Terrain"))
         or ((FIX_LAG or mapHidden) and obj:IsA("BasePart")) then
         pcall(optimize,obj)
     elseif mapHidden and (class=="Humanoid" or class=="AnimationController") then
@@ -391,7 +441,10 @@ listen(Workspace.DescendantAdded,function(obj)
         end
     end
 end)
-listen(Workspace.DescendantRemoving,forget)
+listen(Workspace.DescendantRemoving,function(obj)
+    interactive[obj]=nil
+    forget(obj)
+end)
 if FIX_LAG or mapHidden then startScan() end
 
 -- Lượt gần độc lập với lượt quét toàn cảnh. Ưu tiên vùng người chơi vừa đến.
@@ -441,7 +494,11 @@ end
 local function verifySurface(obj)
     if not obj.Parent then forget(obj) return end
     local record=hidden[obj]
-    if record and obj[record.key]==record.target then return end
+    if record and obj[record.key]==record.target then
+        -- Kiểm tra cả vật được đổi tên hoặc chuyển vào nhóm nhiệm vụ sau khi tải.
+        if itemBranch(obj) then forget(obj) end
+        return
+    end
     if not record and obj.Transparency>=1 then return end
     optimize(obj,true)
 end
