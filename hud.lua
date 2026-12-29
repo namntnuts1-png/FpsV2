@@ -1,5 +1,8 @@
--- InfoHUD 1.5.0 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
--- Ẩn tin ẩn thanh dưới. Hiện map khôi phục cảnh và hiệu ứng.
+-- InfoHUD 1.5.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- HIDE_EFFECTS=true ẩn hiệu ứng riêng, kể cả khi Hiện map. Đặt false để giữ hiệu ứng.
+-- HIDE_ANIMATIONS=true giảm chuyển động nhân vật khi ẩn hiệu ứng.
+-- Nếu chiêu cần tư thế gốc, đặt HIDE_ANIMATIONS=false rồi nạp lại HUD.
+-- Ẩn tin chỉ ẩn thanh dưới. Số sát thương do game quản lý.
 -- Giữ hoa nhiệm vụ, vật phẩm có dấu hiệu tương tác và hiệu ứng gắn với chúng.
 -- Chỉ khôi phục giá trị do HUD đã đổi, không ép hiển thị hoa chưa xuất hiện.
 -- Đọc RealKid (Account Progress) hoặc Lucious (Roadmap) mỗi 5 giây, kể cả khi ẩn.
@@ -52,10 +55,10 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.5.0"}, {}
+local session, connections = {version="1.5.1"}, {}
 local alive = true
 local gui
-local releaseMap
+local releaseMap,releaseEffects
 local function listen(signal, callback)
     if not alive then return end
     connections[#connections + 1] = signal:Connect(function(...)
@@ -67,6 +70,7 @@ local function stop(destroying)
     alive = false
     for _, c in ipairs(connections) do c:Disconnect() end
     connections = {}
+    if releaseEffects then releaseEffects() end
     if releaseMap then releaseMap() end
     if session.disabled3D then pcall(function() RunService:Set3dRenderingEnabled(true) end) end
     if _G.UGAF_InfoHUD == session then _G.UGAF_InfoHUD = nil end
@@ -151,11 +155,14 @@ end
 
 -- Ẩn hình ảnh trên máy này. Không xóa vật thể, đổi va chạm hoặc xóa Terrain.
 local mapHidden = cfg("HIDE_MAP", true) == true
+local hideEffects=cfg("HIDE_EFFECTS",true)==true
+local hideAnimations=hideEffects and cfg("HIDE_ANIMATIONS",true)==true
+session.effectsHidden,session.animationsReduced=hideEffects,hideAnimations
 local radius=math.min(250,math.max(0,tonumber(cfg("NEAR_RADIUS",140)) or 140))
 local effects = {ParticleEmitter=true, Trail=true, Beam=true, Smoke=true,
     Fire=true, Sparkles=true, PointLight=true, SpotLight=true, SurfaceLight=true,
     ColorCorrectionEffect=true, BloomEffect=true, BlurEffect=true,
-    DepthOfFieldEffect=true, SunRaysEffect=true}
+    DepthOfFieldEffect=true, SunRaysEffect=true, Highlight=true, Explosion=true, ForceField=true}
 local protected = {enemy=true,enemies=true,npc=true,npcs=true,characters=true,
     players=true,boat=true,boats=true,seabeasts=true,bosses=true,monsters=true,
     mobs=true,animals=true,summons=true,pets=true,seaevents=true}
@@ -246,7 +253,7 @@ local function itemBranch(obj)
     return false
 end
 local function actor(node,key)
-    if node==LocalPlayer.Character or protected[key] or keepItem(node,key) then return true end
+    if node==LocalPlayer.Character or protected[key] then return true end
     local class=node.ClassName
     if class=="Tool" or class=="Accessory" or class=="Camera" or class=="WorldModel" then return true end
     if class=="Model" then
@@ -255,23 +262,162 @@ local function actor(node,key)
     end
     return false
 end
-local function scenery(obj)
-    local key=obj.Name:lower()
-    if protected[key] or key=="humanoidrootpart" or keepItem(obj,key) then return false end
-    local node,named=obj.Parent,false
+-- Tách hiệu ứng khỏi danh sách phục hồi map. Chỉ ẩn hình khối trong nhóm FX
+-- đã nhận diện, bỏ qua thân người, vũ khí, đầu mối tương tác và vùng đánh.
+local fxRoots={effects=true,effect=true,fx=true,vfx=true,particles=true,
+    visualeffects=true,skilleffects=true,skillfx=true,combateffects=true,
+    attackeffects=true,swordeffects=true,meleeeffects=true,meleeffects=true,fruiteffects=true,
+    aurafx=true,aura=true,hakieffects=true,slashfx=true,impactfx=true,
+    swordslash=true,windslash=true,slash=true,shockwave=true,impactwave=true,
+    muzzleflash=true,lightningfx=true,explosionfx=true,afterimage=true}
+-- Phân loại một lần trên mỗi đường dẫn, dùng chung cho map và FX.
+local function classifyPart(part)
+    local key=part.Name:lower()
+    if key=="handle" or key=="humanoidrootpart" or protected[key]
+        or key:find("hitbox",1,true) or key:find("hurtbox",1,true)
+        or keepItem(part,key) then return false,false end
+    local node,named,fx=part.Parent,false,fxRoots[key]
     while node and node~=Workspace do
-        local parentKey=node.Name:lower()
-        if actor(node,parentKey) then return false end
-        if not named and sceneryRoots[parentKey] then named=true end
+        local name=node.Name:lower()
+        if keepItem(node,name) then return false,false end
+        if not fx then
+            if actor(node,name) then return false,false end
+            fx=fxRoots[name]
+            if not named and sceneryRoots[name] then named=true end
+        end
         node=node.Parent
     end
-    if node~=Workspace then return false end
-    if named or obj.Anchored then return true end
-    local root=obj.AssemblyRootPart
-    return root~=nil and root.Anchored
+    if node~=Workspace then return false,false end
+    if fx then return false,true end
+    if named or part.Anchored then return true,false end
+    local root=part.AssemblyRootPart
+    return root~=nil and root.Anchored,false
 end
+local function fxPart(part)
+    local _,isFX=classifyPart(part)
+    return isFX
+end
+local fxList,fxRecords,fxIndex={},{},1
+local blank=hideEffects and NumberSequence.new(1)
+local function unmaskFX(obj)
+    local rec=fxRecords[obj]
+    if not rec then return end
+    local last=fxList[#fxList]
+    fxList[rec.pos]=last
+    fxRecords[last].pos=rec.pos
+    fxList[#fxList]=nil
+    fxRecords[obj]=nil
+    if rec.old~=nil then pcall(restore,obj,rec) end
+    if rec.particles then pcall(restore,obj,rec.particles) end
+end
+local function applyFX(obj,rec)
+    local current=obj[rec.key]
+    if current~=rec.target and type(current)==type(rec.target) then
+        rec.old=current
+        obj[rec.key]=rec.target
+        return true
+    end
+    return false
+end
+local function maskFX(obj,key,target,part)
+    if not hideEffects or itemBranch(obj)
+        or (obj.ClassName=="Highlight" and obj.Adornee and itemBranch(obj.Adornee)) then
+        unmaskFX(obj)
+        return
+    end
+    local rec=fxRecords[obj]
+    local first=not rec
+    if first then
+        rec={key=key,target=target,pos=#fxList+1,part=part}
+        fxRecords[obj]=rec
+        fxList[rec.pos]=obj
+    end
+    local changed=applyFX(obj,rec)
+    local class=obj.ClassName
+    if (first or changed) and (class=="ParticleEmitter" or class=="Trail") then
+        pcall(function() obj:Clear() end)
+    end
+    -- Một số chiêu dùng Emit() trực tiếp dù Enabled đã tắt.
+    if class=="ParticleEmitter" then
+        if obj.Transparency~=blank then
+            rec.particles={key="Transparency",old=obj.Transparency,target=blank}
+            obj.Transparency=blank
+        end
+    end
+end
+local function verifyFX(obj)
+    local rec=fxRecords[obj]
+    if not rec then return end
+    if not obj.Parent or (rec.part and (not fxPart(rec.part)
+        or (rec.part~=obj and obj.Parent~=rec.part))) then
+        unmaskFX(obj)
+        return
+    end
+    maskFX(obj,rec.key,rec.target,rec.part)
+end
+local function refreshFX()
+    for _=1,math.min(64,#fxList) do
+        if fxIndex>#fxList then fxIndex=1 end
+        local obj=fxList[fxIndex]
+        if not obj then break end
+        fxIndex=fxIndex+1
+        pcall(verifyFX,obj)
+    end
+end
+
+-- Chỉ giảm trọng số pha tư thế của chính người chơi. Không dừng track,
+-- đổi tốc độ, sửa khớp hoặc ngắt các mốc thời gian mà kỹ năng có thể dùng.
+local animator,playedLink
+local weights={}
+local quietWeight=0.0001
+local function quietTrack(track)
+    local w=track.WeightTarget
+    if not track.IsPlaying or w<=0 then weights[track]=nil return end
+    if w>quietWeight+0.000001 then
+        weights[track]=w
+        track:AdjustWeight(quietWeight,0)
+    end
+end
+local function restoreWeight(track,w)
+    if track.IsPlaying and math.abs(track.WeightTarget-quietWeight)<0.000001 then
+        track:AdjustWeight(w,0.1)
+    end
+end
+local function detachAnimator()
+    if playedLink then playedLink:Disconnect() playedLink=nil end
+    animator=nil
+    for track,w in pairs(weights) do pcall(restoreWeight,track,w) end
+    weights={}
+end
+local function refreshAnimations()
+    if not hideAnimations then return end
+    local char=LocalPlayer.Character
+    local human=char and char:FindFirstChildOfClass("Humanoid")
+    local current=human and human:FindFirstChildOfClass("Animator")
+    if current~=animator then
+        detachAnimator()
+        animator=current
+        if current then
+            playedLink=current.AnimationPlayed:Connect(function(track)
+                if alive and animator==current then pcall(quietTrack,track) end
+            end)
+        end
+    end
+    if not current then return end
+    for track in pairs(weights) do
+        if not track.IsPlaying then weights[track]=nil end
+    end
+    for _,track in ipairs(current:GetPlayingAnimationTracks()) do
+        pcall(quietTrack,track)
+    end
+end
+releaseEffects=function()
+    detachAnimator()
+    while #fxList>0 do unmaskFX(fxList[#fxList]) end
+end
+
 -- Vật thể CanQuery=false không có trong truy vấn bán kính. Duyệt luân phiên
--- cả nhóm này và các hiệu ứng đã tải, không mở kết nối cho từng vật thể.
+-- cả nhóm này và các bề mặt đã tải, không mở kết nối cho từng vật thể.
 local extras,slots,cursor={},{},1
 -- Kiểm tra lại các khối đã tải theo từng lô nhỏ, kể cả ngoài vùng gần.
 local surfaces,positions,surfaceIndex={},{},1
@@ -311,8 +457,10 @@ local function registerInteraction(marker)
     if not node or interactive[node] or not node:IsA("BasePart") or node.ClassName=="Terrain" then return end
     interactive[node]=true
     forget(node)
-    if not mapHidden then return end
+    unmaskFX(node)
+    if not mapHidden and not hideEffects then return end
     for _,child in ipairs(node:GetDescendants()) do
+        unmaskFX(child)
         if hidden[child] or slots[child] or positions[child] then forget(child) end
     end
 end
@@ -323,23 +471,42 @@ local function optimize(obj,refreshOnly)
     elseif class=="Terrain" then
         if mapHidden then track(obj) hide(obj,"WaterTransparency",1) end
     elseif effects[class] then
-        if itemBranch(obj) then forget(obj) return end
-        if mapHidden then
-            track(obj)
-            hide(obj,"Enabled",false)
+        if hideEffects then
+            local visible=class=="Explosion" or class=="ForceField"
+            maskFX(obj,visible and "Visible" or "Enabled",false)
         end
     elseif class=="Decal" or class=="Texture" or class=="SurfaceGui" then
-        if not mapHidden then return end
-        if keepItem(obj) then forget(obj) return end
+        if keepItem(obj) then forget(obj) unmaskFX(obj) return end
         local part=obj.Parent
-        if part and part:IsA("BasePart") and part.ClassName~="Terrain" and scenery(part) then
+        local scene,isFX=false,false
+        if part and part:IsA("BasePart") and part.ClassName~="Terrain" then
+            scene,isFX=classifyPart(part)
+        end
+        if isFX then
+            forget(obj)
+            if hideEffects and class~="SurfaceGui" then
+                maskFX(obj,"LocalTransparencyModifier",1,part)
+            end
+            return
+        end
+        unmaskFX(obj)
+        if not mapHidden then return end
+        if scene then
             track(obj)
             if class=="SurfaceGui" then hide(obj,"Enabled",false) else hide(obj) end
         else
             forget(obj)
         end
     elseif obj:IsA("BasePart") then
-        if not scenery(obj) then forget(obj) return false end
+        local scene,isFX=classifyPart(obj)
+        if isFX then
+            forget(obj)
+            if hideEffects then maskFX(obj,"LocalTransparencyModifier",1,obj) end
+            return false
+        end
+        unmaskFX(obj)
+        if not mapHidden and not FIX_LAG then return false end
+        if not scene then forget(obj) return false end
         local masked=false
         if mapHidden then
             masked=hide(obj)
@@ -423,13 +590,14 @@ local function startScan()
     task.spawn(scan,Workspace,scanVersion)
 end
 listen(Lighting.ChildAdded,function(obj)
-    if mapHidden and effects[obj.ClassName] then pcall(optimize,obj) end
+    if hideEffects and effects[obj.ClassName] then pcall(optimize,obj) end
 end)
-if Lighting.ChildRemoved then listen(Lighting.ChildRemoved,forget) end
+if Lighting.ChildRemoved then listen(Lighting.ChildRemoved,unmaskFX) end
 listen(Workspace.DescendantAdded,function(obj)
     local class=obj.ClassName
-    if ((mapHidden or FIX_LAG) and markers[class]) or (mapHidden and (class=="Texture" or class=="Decal" or class=="SurfaceGui" or effects[class] or class=="Terrain"))
-        or ((FIX_LAG or mapHidden) and obj:IsA("BasePart")) then
+    if (hideEffects and effects[class]) or (mapHidden and (class=="SurfaceGui" or class=="Terrain"))
+        or ((mapHidden or hideEffects) and (class=="Texture" or class=="Decal"))
+        or ((FIX_LAG or mapHidden or hideEffects) and (markers[class] or obj:IsA("BasePart"))) then
         pcall(optimize,obj)
     elseif mapHidden and (class=="Humanoid" or class=="AnimationController") then
         -- Khi một model tải từng phần, Humanoid có thể đến sau thân và đầu.
@@ -443,9 +611,10 @@ listen(Workspace.DescendantAdded,function(obj)
 end)
 listen(Workspace.DescendantRemoving,function(obj)
     interactive[obj]=nil
+    unmaskFX(obj)
     forget(obj)
 end)
-if FIX_LAG or mapHidden then startScan() end
+if FIX_LAG or mapHidden or hideEffects then startScan() end
 
 -- Lượt gần độc lập với lượt quét toàn cảnh. Ưu tiên vùng người chơi vừa đến.
 local nearBusy,nextNear=false,0
@@ -504,6 +673,8 @@ local function verifySurface(obj)
 end
 local function refreshExtras()
     while alive do
+        if hideEffects then refreshFX() end
+        if hideAnimations then pcall(refreshAnimations) end
         if mapHidden then
             if not session.nearby and not nearBusy then checkNearby() end
             for _=1,math.min(200,#surfaces) do
@@ -915,8 +1086,11 @@ session.setMapHidden=function(on)
     mapHidden=on==true
     nextNear,session.nearby,session.nearErrors=0,nil,nil
     refresh()
-    scanVersion=scanVersion+1
-    session.scanning=false
+    -- Nếu tắt map giữa lượt quét, tiếp tục duyệt hiệu ứng bằng lượt đang có.
+    if mapHidden or not hideEffects then
+        scanVersion=scanVersion+1
+        session.scanning=false
+    end
     if mapHidden then
         startScan()
         checkNearby()
