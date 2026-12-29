@@ -1,4 +1,6 @@
--- InfoHUD 1.5.1 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- InfoHUD 1.5.2 | UGPhone | thay thế hud.lua, không chạy song song bản cũ.
+-- Lọc hình ảnh ở máy chạy HUD, gồm hiệu ứng của người khác trong Workspace.
+-- Hoạt ảnh chỉ giảm trên nhân vật của mình. Không đổi hitbox hay điều khiển.
 -- HIDE_EFFECTS=true ẩn hiệu ứng riêng, kể cả khi Hiện map. Đặt false để giữ hiệu ứng.
 -- HIDE_ANIMATIONS=true giảm chuyển động nhân vật khi ẩn hiệu ứng.
 -- Nếu chiêu cần tư thế gốc, đặt HIDE_ANIMATIONS=false rồi nạp lại HUD.
@@ -55,7 +57,7 @@ local previous = _G.UGAF_InfoHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local session, connections = {version="1.5.1"}, {}
+local session, connections = {version="1.5.2"}, {}
 local alive = true
 local gui
 local releaseMap,releaseEffects
@@ -252,6 +254,20 @@ local function itemBranch(obj)
     end
     return false
 end
+-- Tay cầm của Tool đang trang bị cũng có TouchInterest. Chỉ bỏ qua
+-- dấu chạm trên cơ thể/trang bị đang mang, vẫn giữ prompt và vật nhặt.
+local function wornPart(part)
+    local node=part.Parent
+    while node and node~=Workspace do
+        if keepItem(node) then return false end
+        if node==LocalPlayer.Character or (node.ClassName=="Model"
+            and node:FindFirstChildOfClass("Humanoid")) then return true end
+        if node.ClassName~="Accessory" and node.ClassName~="Tool" and node.ClassName~="Folder"
+            and node.ClassName~="Model" then break end
+        node=node.Parent
+    end
+    return false
+end
 local function actor(node,key)
     if node==LocalPlayer.Character or protected[key] then return true end
     local class=node.ClassName
@@ -269,20 +285,34 @@ local fxRoots={effects=true,effect=true,fx=true,vfx=true,particles=true,
     attackeffects=true,swordeffects=true,meleeeffects=true,meleeffects=true,fruiteffects=true,
     aurafx=true,aura=true,hakieffects=true,slashfx=true,impactfx=true,
     swordslash=true,windslash=true,slash=true,shockwave=true,impactwave=true,
-    muzzleflash=true,lightningfx=true,explosionfx=true,afterimage=true}
+    muzzleflash=true,lightningfx=true,explosionfx=true,afterimage=true,
+    attackfx=true,combatfx=true,fruitfx=true,swordfx=true,meleefx=true,weaponfx=true,
+    weaponeffects=true,skillvfx=true,attackvfx=true,combatvfx=true,hitfx=true,
+    hiteffects=true,slasheffect=true,slasheffects=true,swordtrail=true,
+    impacteffects=true,shockwavefx=true,lightningbolt=true,lightningeffects=true,
+    dashfx=true,slashwave=true,energywave=true,energyblast=true,fireblast=true,
+    firetrail=true,magiceffects=true,hakifx=true}
+-- Chỉ nhận tên nhóm cụ thể, kể cả biến thể "Sword Slash_02", "Skill VFX".
+-- Không khớp tùy ý từ "fire" hoặc "skill" trong tên người, vũ khí và NPC.
+local function namedFX(key)
+    if fxRoots[key] then return true end
+    if #key>64 or not key:find("[%s%._%-%d]") then return false end
+    local compact=key:gsub("[%s%._%-]",""):gsub("%d+$","")
+    return fxRoots[compact]
+end
 -- Phân loại một lần trên mỗi đường dẫn, dùng chung cho map và FX.
 local function classifyPart(part)
     local key=part.Name:lower()
     if key=="handle" or key=="humanoidrootpart" or protected[key]
         or key:find("hitbox",1,true) or key:find("hurtbox",1,true)
         or keepItem(part,key) then return false,false end
-    local node,named,fx=part.Parent,false,fxRoots[key]
+    local node,named,fx=part.Parent,false,namedFX(key)
     while node and node~=Workspace do
         local name=node.Name:lower()
         if keepItem(node,name) then return false,false end
         if not fx then
             if actor(node,name) then return false,false end
-            fx=fxRoots[name]
+            fx=namedFX(name)
             if not named and sceneryRoots[name] then named=true end
         end
         node=node.Parent
@@ -298,10 +328,22 @@ local function fxPart(part)
     return isFX
 end
 local fxList,fxRecords,fxIndex={},{},1
+-- Giới hạn số kết nối. Ưu tiên hiệu ứng mới và hiệu ứng tái sử dụng.
+local watched,watchIndex={},0
+local toggles={ParticleEmitter=true,Trail=true,Beam=true,Fire=true,Smoke=true,
+    Sparkles=true,Highlight=true,PointLight=true,SpotLight=true,SurfaceLight=true}
+local function unwatch(rec)
+    if rec.link then
+        rec.link:Disconnect()
+        watched[rec.slot]=nil
+        rec.slot,rec.link=nil,nil
+    end
+end
 local blank=hideEffects and NumberSequence.new(1)
 local function unmaskFX(obj)
     local rec=fxRecords[obj]
     if not rec then return end
+    unwatch(rec)
     local last=fxList[#fxList]
     fxList[rec.pos]=last
     fxRecords[last].pos=rec.pos
@@ -338,12 +380,37 @@ local function maskFX(obj,key,target,part)
         pcall(function() obj:Clear() end)
     end
     -- Một số chiêu dùng Emit() trực tiếp dù Enabled đã tắt.
-    if class=="ParticleEmitter" then
+    if class=="ParticleEmitter" or class=="Beam" or class=="Trail" then
         if obj.Transparency~=blank then
             rec.particles={key="Transparency",old=obj.Transparency,target=blank}
             obj.Transparency=blank
         end
     end
+end
+local function watchFX(obj,rec)
+    if rec.link or not toggles[obj.ClassName] or not obj.GetPropertyChangedSignal then return end
+    local signal=obj:GetPropertyChangedSignal("Enabled")
+    local function suppress()
+        rec.queued=nil
+        if not alive or fxRecords[obj]~=rec or not rec.link or not obj.Enabled then return end
+        rec.lastFlip=os.clock()
+        pcall(maskFX,obj,"Enabled",false)
+    end
+    local link=signal:Connect(function()
+        if not alive or rec.queued or fxRecords[obj]~=rec or not rec.link or not obj.Enabled then return end
+        -- Gộp các lần bật liên tiếp thay vì ghi lại theo từng khung hình.
+        local waitFor=rec.lastFlip and .08-(os.clock()-rec.lastFlip) or 0
+        if waitFor>0 then
+            rec.queued=true
+            task.delay(waitFor,suppress)
+        else
+            suppress()
+        end
+    end)
+    watchIndex=watchIndex%64+1
+    if watched[watchIndex] then unwatch(watched[watchIndex]) end
+    rec.slot,rec.link=watchIndex,link
+    watched[watchIndex]=rec
 end
 local function verifyFX(obj)
     local rec=fxRecords[obj]
@@ -353,7 +420,9 @@ local function verifyFX(obj)
         unmaskFX(obj)
         return
     end
+    local reactivated=rec.key=="Enabled" and obj.Enabled
     maskFX(obj,rec.key,rec.target,rec.part)
+    if reactivated and fxRecords[obj]==rec then watchFX(obj,rec) end
 end
 local function refreshFX()
     for _=1,math.min(64,#fxList) do
@@ -455,6 +524,7 @@ local function registerInteraction(marker)
     while node and node:IsA("Attachment") do node=node.Parent end
     if node and node:IsA("Model") then node=node.PrimaryPart end
     if not node or interactive[node] or not node:IsA("BasePart") or node.ClassName=="Terrain" then return end
+    if marker.ClassName=="TouchTransmitter" and wornPart(node) then return end
     interactive[node]=true
     forget(node)
     unmaskFX(node)
@@ -464,16 +534,23 @@ local function registerInteraction(marker)
         if hidden[child] or slots[child] or positions[child] then forget(child) end
     end
 end
-local function optimize(obj,refreshOnly)
+local function optimize(obj,refreshOnly,added)
     local class=obj.ClassName
     if markers[class] then
         registerInteraction(obj)
     elseif class=="Terrain" then
         if mapHidden then track(obj) hide(obj,"WaterTransparency",1) end
+    elseif class=="Clouds" then
+        if mapHidden then track(obj) hide(obj,"Enabled",false) end
     elseif effects[class] then
         if hideEffects then
             local visible=class=="Explosion" or class=="ForceField"
             maskFX(obj,visible and "Visible" or "Enabled",false)
+            local rec=fxRecords[obj]
+            if rec and not rec.link and toggles[class] and (added
+                or (obj.FindFirstAncestorOfClass and obj:FindFirstAncestorOfClass("Tool"))) then
+                watchFX(obj,rec)
+            end
         end
     elseif class=="Decal" or class=="Texture" or class=="SurfaceGui" then
         if keepItem(obj) then forget(obj) unmaskFX(obj) return end
@@ -595,10 +672,10 @@ end)
 if Lighting.ChildRemoved then listen(Lighting.ChildRemoved,unmaskFX) end
 listen(Workspace.DescendantAdded,function(obj)
     local class=obj.ClassName
-    if (hideEffects and effects[class]) or (mapHidden and (class=="SurfaceGui" or class=="Terrain"))
+    if (hideEffects and effects[class]) or (mapHidden and (class=="SurfaceGui" or class=="Terrain" or class=="Clouds"))
         or ((mapHidden or hideEffects) and (class=="Texture" or class=="Decal"))
         or ((FIX_LAG or mapHidden or hideEffects) and (markers[class] or obj:IsA("BasePart"))) then
-        pcall(optimize,obj)
+        pcall(optimize,obj,false,true)
     elseif mapHidden and (class=="Humanoid" or class=="AnimationController") then
         -- Khi một model tải từng phần, Humanoid có thể đến sau thân và đầu.
         local model=obj.Parent
@@ -618,17 +695,28 @@ if FIX_LAG or mapHidden or hideEffects then startScan() end
 
 -- Lượt gần độc lập với lượt quét toàn cảnh. Ưu tiên vùng người chơi vừa đến.
 local nearBusy,nextNear=false,0
+local lastNearPos,lastNearTime
+local moveThreshold=math.min(24,radius*.3)
 local function checkNearby()
     if not mapHidden or radius==0 or nearBusy or os.clock()<nextNear then return end
     local char=LocalPlayer.Character
     local root=char and char:FindFirstChild("HumanoidRootPart")
     if not root then session.nearby,session.nearErrors=nil,nil return end
+    local now,pos=os.clock(),root.Position
+    -- Tại chỗ vẫn nhận DescendantAdded ngay. Duyệt lại vùng sau 16 giây,
+    -- hoặc trở lại nhịp 4 giây khi di chuyển khỏi vị trí đã kiểm tra.
+    if lastNearPos and session.nearby and now-lastNearTime<16
+        and (lastNearPos==pos or (pos-lastNearPos).Magnitude<moveThreshold) then
+        nextNear=now+2
+        return
+    end
+    lastNearPos,lastNearTime=pos,now
     local version=scanVersion
     nearBusy=true
-    nextNear=os.clock()+4
+    nextNear=now+4
     task.spawn(function()
         local ok,value,errors=pcall(function()
-            local parts=Workspace:GetPartBoundsInRadius(root.Position,radius)
+            local parts=Workspace:GetPartBoundsInRadius(pos,radius)
             local count,failed=0,0
             local since=os.clock()
             for i,part in ipairs(parts) do
@@ -668,7 +756,7 @@ local function verifySurface(obj)
         if itemBranch(obj) then forget(obj) end
         return
     end
-    if not record and obj.Transparency>=1 then return end
+    if not record and obj:IsA("BasePart") and obj.ClassName~="Terrain" and obj.Transparency>=1 then return end
     optimize(obj,true)
 end
 local function refreshExtras()
@@ -677,19 +765,30 @@ local function refreshExtras()
         if hideAnimations then pcall(refreshAnimations) end
         if mapHidden then
             if not session.nearby and not nearBusy then checkNearby() end
-            for _=1,math.min(200,#surfaces) do
+            -- Chừa thời gian cho game. Không duyệt cả map mỗi khung hình.
+            local since=os.clock()
+            for i=1,math.min(128,#surfaces) do
                 if surfaceIndex>#surfaces then surfaceIndex=1 end
                 local obj=surfaces[surfaceIndex]
                 if not obj then break end
                 surfaceIndex=surfaceIndex+1
                 pcall(verifySurface,obj)
+                if i%16==0 and os.clock()-since>.001 then break end
             end
-            for _=1,math.min(96,#extras) do
+            for i=1,math.min(48,#extras) do
                 if cursor>#extras then cursor=1 end
                 local obj=extras[cursor]
                 if not obj then break end
                 cursor=cursor+1
-                if obj.Parent then pcall(optimize,obj,true) else forget(obj) end
+                if not obj.Parent then
+                    forget(obj)
+                elseif hidden[obj] and obj.ClassName~="SurfaceGui" and obj.ClassName~="Decal"
+                    and obj.ClassName~="Texture" then
+                    pcall(verifySurface,obj)
+                else
+                    pcall(optimize,obj,true)
+                end
+                if i%8==0 and os.clock()-since>.0015 then break end
             end
         end
         task.wait(.25)
@@ -1066,7 +1165,8 @@ versionLabel.Parent=gui
 round(versionLabel,.25)
 updateMapLabel=function()
     session.hiddenCount=hiddenCount
-    map.Text=mapHidden and ("Hiện map "..hiddenCount) or "Ẩn map"
+    local caption=mapHidden and ("Hiện map "..hiddenCount) or "Ẩn map"
+    if map.Text~=caption then map.Text=caption end
 end
 local function refresh()
     if dock then dock.Visible=infoVisible end
@@ -1240,7 +1340,12 @@ if SHOW_FPS or FPS_LIMIT > 0 then
             end
             session.fps, session.limit, session.capProblem = fps, FPS_LIMIT, capProblem
             if fpsLabel then
-                fpsLabel.Text = "FPS: " .. fps .. (capProblem and "!" or "")
+                local text="FPS: " .. fps .. (capProblem and "!" or "")
+                if fpsLabel.Text==text then
+                    frames,last=0,t
+                    return
+                end
+                fpsLabel.Text=text
                 if fps >= 10 then
                     fpsLabel.TextColor3 = Color3.fromRGB(85, 230, 130)
                 elseif fps >= 5 then
